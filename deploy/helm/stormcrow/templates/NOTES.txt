@@ -1,0 +1,19 @@
+StormCrow {{ .Chart.AppVersion }} installed as release {{ .Release.Name }} in {{ .Release.Namespace }}.
+
+Board (port-forward):
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "stormcrow.fullname" . }} 8080:{{ .Values.service.port }}
+  open http://127.0.0.1:8080/
+
+JSON snapshot:
+  curl -sS http://127.0.0.1:8080/v1/snapshot
+
+{{- if .Values.secret.existingSecret }}
+
+Secrets are read from Secret/{{ .Values.secret.existingSecret }} (optional keys).
+{{- else if .Values.secret.create }}
+
+Chart-created Secret/{{ include "stormcrow.secretName" . }} is in use.
+{{- else }}
+
+No secret wired — heuristic mode only (no LLM / Discord / API token).
+{{- end }}

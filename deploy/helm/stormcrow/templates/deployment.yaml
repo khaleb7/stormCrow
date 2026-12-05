@@ -1,0 +1,138 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "stormcrow.fullname" . }}
+  labels:
+    {{- include "stormcrow.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "stormcrow.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "stormcrow.selectorLabels" . | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: stormcrow
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.port }}
+          env:
+            - name: STORMCROW_DB
+              value: {{ .Values.config.dbPath | quote }}
+            - name: STORMCROW_CYCLE_SLEEP
+              value: {{ .Values.config.cycleSleep | quote }}
+            - name: STORMCROW_FEED_INTERVAL
+              value: {{ .Values.config.feedInterval | quote }}
+            - name: STORMCROW_MAX_AGE_HOURS
+              value: {{ .Values.config.maxAgeHours | quote }}
+            - name: STORMCROW_HISTORY_DAYS
+              value: {{ .Values.config.historyDays | quote }}
+            - name: STORMCROW_VERIFY_WINDOW_HOURS
+              value: {{ .Values.config.verifyWindowHours | quote }}
+            - name: STORMCROW_LLM_URL
+              value: {{ .Values.config.llmUrl | quote }}
+            - name: STORMCROW_LLM_TIMEOUT
+              value: {{ .Values.config.llmTimeout | quote }}
+            - name: STORMCROW_LLM_MODEL
+              value: {{ .Values.config.llmModel | quote }}
+            {{- $secret := include "stormcrow.secretName" . }}
+            {{- if and $secret .Values.secretKeys.cursorApiKey }}
+            - name: CURSOR_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: {{ .Values.secretKeys.cursorApiKey }}
+                  optional: true
+            {{- end }}
+            {{- if and $secret .Values.secretKeys.llmApiKey }}
+            - name: STORMCROW_LLM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: {{ .Values.secretKeys.llmApiKey }}
+                  optional: true
+            {{- end }}
+            {{- if and $secret .Values.secretKeys.discordWebhookUrl }}
+            - name: STORMCROW_DISCORD_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: {{ .Values.secretKeys.discordWebhookUrl }}
+                  optional: true
+            {{- end }}
+            {{- if and $secret .Values.secretKeys.discordWebhookUrlAlt }}
+            - name: DAYTRADE_DISCORD_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: {{ .Values.secretKeys.discordWebhookUrlAlt }}
+                  optional: true
+            {{- end }}
+            {{- if and $secret .Values.secretKeys.apiToken }}
+            - name: STORMCROW_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: {{ .Values.secretKeys.apiToken }}
+                  optional: true
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 15
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          volumeMounts:
+            {{- if .Values.persistence.enabled }}
+            - name: data
+              mountPath: /data
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        {{- if .Values.persistence.enabled }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "stormcrow.pvcName" . }}
+        {{- end }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

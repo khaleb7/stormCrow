@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from html import escape
 from typing import Any
+from urllib.parse import urlparse
 
 from .summary import FOCUS_TAGS, watch_summary
 
@@ -13,11 +15,33 @@ TAGLINE = (
 )
 
 
+def safe_href(url: str) -> str | None:
+    """Return an http(s) URL safe for href, else None (blocks javascript:/data:/…)."""
+    raw = (url or "").strip()
+    if not raw:
+        return None
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() not in ("http", "https"):
+        return None
+    if not parsed.netloc:
+        return None
+    return raw
+
+
+def link_or_text(url: str, label_html: str) -> str:
+    href = safe_href(url)
+    if not href:
+        return label_html
+    return f'<a href="{escape(href, quote=True)}">{label_html}</a>'
+
+
 def render(
     findings: list[dict[str, Any]],
     alerts: list[dict[str, Any]],
     items: list[dict[str, Any]],
     analyses: list[dict[str, Any]] | None = None,
+    timeline: dict[str, Any] | None = None,
+    accuracy: dict[str, Any] | None = None,
 ) -> str:
     summary = watch_summary(findings)
     sev = summary["by_severity"]
@@ -47,7 +71,7 @@ def render(
         products = escape(str(finding.get("products") or "—"))
         evidence = escape(str(finding.get("evidence") or ""))
         url = str(finding.get("source_url") or "")
-        link = f'<a href="{escape(url)}">{title}</a>' if url else title
+        link = link_or_text(url, title)
         status = escape(str(finding.get("status") or ""))
         rows.append(
             "<tr>"
@@ -90,7 +114,7 @@ def render(
         kind = escape(str(alert.get("kind") or ""))
         title = escape(str(alert.get("title") or ""))
         url = str(alert.get("url") or "")
-        link = f'<a href="{escape(url)}">{title}</a>' if url else title
+        link = link_or_text(url, title)
         alert_bits.append(f'<li><span class="tag {kind}">{kind}</span> {link}</li>')
     alerts_html = (
         '<ul class="alerts">' + "".join(alert_bits) + "</ul>"
@@ -105,7 +129,7 @@ def render(
         source = escape(str(item.get("source") or ""))
         products = escape(str(item.get("products") or ""))
         url = str(item.get("url") or "")
-        link = f'<a href="{escape(url)}">{title}</a>' if url else title
+        link = link_or_text(url, title)
         item_bits.append(
             f'<li><span class="tag {kind}">{kind}</span> {link} '
             f'<span class="muted">({source} · {products})</span></li>'
@@ -114,6 +138,104 @@ def render(
         '<ul class="wire">' + "".join(item_bits) + "</ul>"
         if item_bits
         else '<p class="empty">Waiting on the first matching security items.</p>'
+    )
+
+    timeline_payload = timeline or {
+        "days": 30,
+        "labels": [],
+        "categories": [],
+        "series": {},
+        "total": 0,
+    }
+    timeline_json = json.dumps(timeline_payload, separators=(",", ":"))
+    hist_days = int(timeline_payload.get("days") or 30)
+    hist_total = int(timeline_payload.get("total") or 0)
+
+    acc = accuracy or {}
+    hit_n = int(acc.get("hits") or 0)
+    miss_n = int(acc.get("misses") or 0)
+    open_n = int(acc.get("open") or 0)
+    hit_rate = acc.get("hit_rate")
+    hit_rate_s = f"{hit_rate * 100:.0f}%" if isinstance(hit_rate, (int, float)) else "—"
+    median_lead = acc.get("median_lead_hours")
+    median_s = f"{median_lead:.1f}h" if isinstance(median_lead, (int, float)) else "—"
+    by_source = acc.get("by_source") or {}
+    source_bits = []
+    for src, bucket in by_source.items():
+        source_bits.append(
+            f'<div class="stat"><span class="muted">{escape(str(src))}</span>'
+            f"<b>{int(bucket.get('hit') or 0)} hit</b>"
+            f'<span class="muted">{int(bucket.get("miss") or 0)} miss</span></div>'
+        )
+    source_html = "".join(source_bits) or '<p class="empty">No scored predictions yet.</p>'
+    window_h = float(acc.get("verify_window_hours") or 336)
+    window_d = window_h / 24.0
+
+    def _fmt_ts(value: object) -> str:
+        text = str(value or "").strip()
+        if not text:
+            return "—"
+        # Prefer compact UTC display: 2026-12-04 23:44Z
+        if "T" in text:
+            return escape(text.replace("T", " ")[:16] + "Z")
+        return escape(text[:19])
+
+    pending_rows = []
+    for row in (acc.get("pending") or [])[:40]:
+        tag = escape(str(row.get("tag") or ""))
+        src = escape(str(row.get("source") or ""))
+        urgency = escape(str(row.get("urgency") or ""))
+        summary = escape(str(row.get("summary") or "")[:200])
+        age = row.get("age_hours")
+        age_s = f"{float(age):.1f}h" if age is not None else "—"
+        pending_rows.append(
+            "<tr>"
+            f"<td>{tag}</td>"
+            f'<td class="status {urgency}">{urgency}</td>'
+            f"<td>{src}</td>"
+            f'<td class="muted">{_fmt_ts(row.get("created_at"))}</td>'
+            f"<td>{age_s}</td>"
+            f'<td class="muted">{_fmt_ts(row.get("expires_at"))}</td>'
+            f'<td class="muted">{summary}</td>'
+            "</tr>"
+        )
+    pending_table = (
+        "<table><thead><tr><th>Tag</th><th>Urgency</th><th>Source</th>"
+        "<th>Predicted</th><th>Age</th><th>Miss after</th><th>Summary</th></tr></thead><tbody>"
+        + "".join(pending_rows)
+        + "</tbody></table>"
+        if pending_rows
+        else '<p class="empty">No pending predictions. New commit-pattern advisories show up here until they hit or time out.</p>'
+    )
+
+    recent_rows = []
+    for row in (acc.get("recent") or [])[:25]:
+        outcome = escape(str(row.get("outcome") or ""))
+        tag = escape(str(row.get("tag") or ""))
+        src = escape(str(row.get("analysis_source") or ""))
+        kind = escape(str(row.get("matched_kind") or "—"))
+        cves = escape(str(row.get("matched_cves") or "—"))
+        lead = row.get("lead_hours")
+        lead_s = f"{float(lead):.1f}h" if lead is not None else "—"
+        title = escape(str(row.get("title") or "")[:160])
+        recent_rows.append(
+            "<tr>"
+            f'<td class="status {outcome}">{outcome}</td>'
+            f"<td>{tag}</td><td>{src}</td>"
+            f'<td class="muted">{_fmt_ts(row.get("analysis_at"))}</td>'
+            f'<td class="muted">{_fmt_ts(row.get("finding_at"))}</td>'
+            f"<td>{lead_s}</td><td>{kind}</td><td>{cves}</td>"
+            f'<td class="muted">{title}</td>'
+            "</tr>"
+        )
+    accuracy_table = (
+        "<table><thead><tr><th>Outcome</th><th>Tag</th><th>Source</th>"
+        "<th>Predicted</th><th>Report / CVE</th><th>Lead</th><th>Kind</th>"
+        "<th>CVEs</th><th>Title</th></tr></thead><tbody>"
+        + "".join(recent_rows)
+        + "</tbody></table>"
+        if recent_rows
+        else '<p class="empty">No prediction outcomes yet. Hits appear when a CVE/exploit follows a commit-pattern advisory on the same surface.</p>'
     )
 
     return f"""<!DOCTYPE html>
@@ -165,6 +287,32 @@ def render(
       font-size: 15px;
     }}
     .lede {{ color: var(--muted); font-size: 14px; margin: 0 0 8px; max-width: 48rem; }}
+    .tabs {{
+      display: flex;
+      gap: 0;
+      margin: 22px 0 18px;
+      border-bottom: 1px solid var(--line);
+    }}
+    .tab {{
+      appearance: none;
+      background: transparent;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      color: var(--muted);
+      cursor: pointer;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      padding: 10px 16px;
+      margin-bottom: -1px;
+    }}
+    .tab[aria-selected="true"] {{
+      color: var(--brand);
+      border-bottom-color: var(--brand);
+    }}
+    .panel[hidden] {{ display: none; }}
     h2 {{
       font-size: 13px;
       font-weight: 600;
@@ -206,8 +354,8 @@ def render(
     }}
     th {{ color: var(--muted); font-weight: 600; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; }}
     .status.critical, .status.high, .status.urgent, .status.exploit,
-    .status.ransomware, .status.breach, .status.commit {{ color: var(--alert); font-weight: 600; }}
-    .status.medium, .status.cve, .status.advisory {{ color: var(--lead); }}
+    .status.ransomware, .status.breach, .status.commit, .status.miss {{ color: var(--alert); font-weight: 600; }}
+    .status.medium, .status.cve, .status.advisory, .status.hit {{ color: var(--call); font-weight: 600; }}
     .tag {{
       display: inline-block;
       min-width: 72px;
@@ -224,9 +372,92 @@ def render(
     li {{ margin: 0 0 8px; }}
     a {{ color: var(--brand); }}
     a:hover {{ color: var(--ink); }}
+    .chart-wrap {{
+      background: var(--panel);
+      border: 1px solid var(--line);
+      padding: 16px 12px 8px;
+      overflow-x: auto;
+    }}
+    #timeline-chart {{ display: block; width: 100%; min-width: 640px; height: 340px; }}
+    .legend {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      margin: 14px 0 0;
+      font-size: 13px;
+      color: var(--muted);
+    }}
+    .legend span {{ display: inline-flex; align-items: center; gap: 6px; }}
+    .swatch {{ width: 10px; height: 10px; border-radius: 2px; display: inline-block; }}
+    .api-grid {{
+      display: grid;
+      grid-template-columns: minmax(180px, 240px) 1fr;
+      gap: 16px;
+      margin-top: 12px;
+      align-items: start;
+    }}
+    .api-list {{
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }}
+    .api-btn {{
+      appearance: none;
+      text-align: left;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      color: var(--ink);
+      cursor: pointer;
+      font: inherit;
+      font-size: 13px;
+      font-family: "IBM Plex Mono", ui-monospace, monospace;
+      padding: 8px 10px;
+    }}
+    .api-btn[aria-pressed="true"] {{
+      border-color: var(--brand);
+      color: var(--brand);
+    }}
+    .api-btn .api-desc {{
+      display: block;
+      font-family: "IBM Plex Sans", sans-serif;
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 2px;
+      letter-spacing: 0;
+      text-transform: none;
+      font-weight: 400;
+    }}
+    .api-meta {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      align-items: baseline;
+      margin: 0 0 8px;
+      font-size: 13px;
+    }}
+    .api-meta code {{
+      font-family: "IBM Plex Mono", ui-monospace, monospace;
+      font-size: 12px;
+      color: var(--call);
+    }}
+    .api-meta a {{ font-size: 13px; }}
+    #json-view {{
+      margin: 0;
+      padding: 12px 14px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      color: var(--ink);
+      font-family: "IBM Plex Mono", ui-monospace, monospace;
+      font-size: 12px;
+      line-height: 1.45;
+      overflow: auto;
+      max-height: min(70vh, 720px);
+      white-space: pre;
+    }}
     @media (max-width: 720px) {{
       .stats {{ grid-template-columns: 1fr 1fr; }}
       table {{ display: block; overflow-x: auto; }}
+      .api-grid {{ grid-template-columns: 1fr; }}
     }}
   </style>
 </head>
@@ -234,18 +465,260 @@ def render(
   <main>
     <h1 class="brand">StormCrow</h1>
     <p class="tagline">{escape(TAGLINE)}</p>
-    <p class="lede">Security early warning from new CVEs, vendor advisories, and upstream security commits — with pattern analysis for patch readiness. Stack focus: kubernetes, linux, nginx/Traefik, OpenSSL, runtimes. Last 48h. Research only — this page does not place orders.</p>
-    <h2>Summary</h2>
-    {balance_html}
-    <h2>Findings</h2>
-    {finding_table}
-    <h2>Emerging patterns</h2>
-    {analyses_html}
-    <h2>Urgent alerts</h2>
-    {alerts_html}
-    <h2>Wire</h2>
-    {items_html}
+    <p class="lede">Security early warning from new CVEs, vendor advisories, and upstream security commits — with pattern analysis for patch readiness. Stack focus: kubernetes, linux, nginx/Traefik, OpenSSL, runtimes. Live board: last 48h. Timeline: last {hist_days}d. Research only — this page does not place orders.</p>
+
+    <div class="tabs" role="tablist" aria-label="StormCrow views">
+      <button class="tab" role="tab" id="tab-watch" aria-controls="panel-watch" aria-selected="true" type="button">Watch</button>
+      <button class="tab" role="tab" id="tab-timeline" aria-controls="panel-timeline" aria-selected="false" type="button">Timeline</button>
+      <button class="tab" role="tab" id="tab-accuracy" aria-controls="panel-accuracy" aria-selected="false" type="button">Accuracy</button>
+      <button class="tab" role="tab" id="tab-json" aria-controls="panel-json" aria-selected="false" type="button">JSON</button>
+    </div>
+
+    <section class="panel" id="panel-watch" role="tabpanel" aria-labelledby="tab-watch">
+      <h2>Summary</h2>
+      {balance_html}
+      <h2>Findings</h2>
+      {finding_table}
+      <h2>Emerging patterns</h2>
+      {analyses_html}
+      <h2>Urgent alerts</h2>
+      {alerts_html}
+      <h2>Wire</h2>
+      {items_html}
+    </section>
+
+    <section class="panel" id="panel-timeline" role="tabpanel" aria-labelledby="tab-timeline" hidden>
+      <h2>Reports by category · last {hist_days} days</h2>
+      <p class="muted">Counts of newly matched reports (CVEs, exploits, commits, …) by UTC day. Total events: {hist_total}.</p>
+      <div class="chart-wrap">
+        <canvas id="timeline-chart" width="1000" height="340" aria-label="Stacked bar chart of reports by category"></canvas>
+        <div class="legend" id="timeline-legend"></div>
+      </div>
+      <p class="empty" id="timeline-empty" hidden>No timeline events yet — they accumulate as StormCrow ingests matches.</p>
+    </section>
+
+    <section class="panel" id="panel-accuracy" role="tabpanel" aria-labelledby="tab-accuracy" hidden>
+      <h2>Pattern prediction accuracy</h2>
+      <p class="muted">Commit-pattern advisories (heuristic / LLM) scored against later CVE, exploit, ransomware, or breach reports on the same surface. Pending rows stay open for {window_d:.0f} days, then count as miss if nothing lands.</p>
+      <section class="stats">
+        <div class="stat"><span class="muted">Hit rate</span><b>{escape(hit_rate_s)}</b><span class="muted">{hit_n} hit · {miss_n} miss</span></div>
+        <div class="stat"><span class="muted">Pending</span><b>{open_n}</b><span class="muted">awaiting CVE/exploit</span></div>
+        <div class="stat"><span class="muted">Median lead</span><b>{escape(median_s)}</b><span class="muted">predicted → report</span></div>
+        {source_html}
+      </section>
+      <h2>Pending predictions</h2>
+      {pending_table}
+      <h2>Outcomes</h2>
+      {accuracy_table}
+    </section>
+
+    <section class="panel" id="panel-json" role="tabpanel" aria-labelledby="tab-json" hidden>
+      <h2>JSON API</h2>
+      <p class="muted">Read-only endpoints for other services. Prefer <code>/v1/snapshot</code> for a full board pull; use the focused routes when you only need one slice. ClusterIP — not public by default.</p>
+      <div class="api-grid">
+        <div class="api-list" id="api-list" role="listbox" aria-label="API endpoints"></div>
+        <div>
+          <div class="api-meta">
+            <span>GET <code id="json-path">/v1/snapshot</code></span>
+            <a id="json-open" href="/v1/snapshot" target="_blank" rel="noopener">open raw</a>
+            <button type="button" class="api-btn" id="json-refresh" style="width:auto;padding:4px 10px;font-family:inherit;font-size:12px;letter-spacing:0.06em;text-transform:uppercase;font-weight:600;">Refresh</button>
+          </div>
+          <pre id="json-view" aria-live="polite">Loading…</pre>
+        </div>
+      </div>
+    </section>
   </main>
+  <script id="timeline-data" type="application/json">{timeline_json}</script>
+  <script>
+  (function () {{
+    var tabs = document.querySelectorAll('.tab');
+    var panels = {{
+      'tab-watch': document.getElementById('panel-watch'),
+      'tab-timeline': document.getElementById('panel-timeline'),
+      'tab-accuracy': document.getElementById('panel-accuracy'),
+      'tab-json': document.getElementById('panel-json')
+    }};
+    var hashFor = {{
+      'tab-watch': '#watch',
+      'tab-timeline': '#timeline',
+      'tab-accuracy': '#accuracy',
+      'tab-json': '#json'
+    }};
+    function activate(id) {{
+      tabs.forEach(function (t) {{
+        var on = t.id === id;
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
+      }});
+      Object.keys(panels).forEach(function (key) {{
+        panels[key].hidden = key !== id;
+      }});
+      if (id === 'tab-timeline') drawChart();
+      if (id === 'tab-json') loadJson(currentPath || '/v1/snapshot');
+      try {{ history.replaceState(null, '', hashFor[id] || '#watch'); }} catch (e) {{}}
+    }}
+    tabs.forEach(function (t) {{
+      t.addEventListener('click', function () {{ activate(t.id); }});
+    }});
+    if (location.hash === '#timeline') activate('tab-timeline');
+    if (location.hash === '#accuracy') activate('tab-accuracy');
+    if (location.hash === '#json') activate('tab-json');
+
+    var ENDPOINTS = [
+      {{ path: '/v1/snapshot', desc: 'Full board snapshot' }},
+      {{ path: '/v1', desc: 'Endpoint catalog' }},
+      {{ path: '/health', desc: 'Liveness + counts' }},
+      {{ path: '/v1/summary', desc: 'Watch summary' }},
+      {{ path: '/v1/findings', desc: 'Findings + summary' }},
+      {{ path: '/v1/alerts', desc: 'Urgent alerts' }},
+      {{ path: '/v1/items', desc: 'Recent wire items' }},
+      {{ path: '/v1/analyses', desc: 'Pattern analyses' }},
+      {{ path: '/v1/timeline?days={hist_days}', desc: 'Timeline by day' }},
+      {{ path: '/v1/accuracy', desc: 'Prediction accuracy' }}
+    ];
+    var currentPath = '/v1/snapshot';
+    var list = document.getElementById('api-list');
+    var view = document.getElementById('json-view');
+    var pathEl = document.getElementById('json-path');
+    var openEl = document.getElementById('json-open');
+    ENDPOINTS.forEach(function (ep, i) {{
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'api-btn';
+      btn.setAttribute('role', 'option');
+      btn.setAttribute('aria-pressed', i === 0 ? 'true' : 'false');
+      btn.innerHTML = ep.path + '<span class="api-desc">' + ep.desc + '</span>';
+      btn.addEventListener('click', function () {{
+        Array.prototype.forEach.call(list.querySelectorAll('.api-btn'), function (b) {{
+          b.setAttribute('aria-pressed', 'false');
+        }});
+        btn.setAttribute('aria-pressed', 'true');
+        loadJson(ep.path);
+      }});
+      list.appendChild(btn);
+    }});
+    function loadJson(path) {{
+      currentPath = path;
+      pathEl.textContent = path;
+      openEl.href = path;
+      view.textContent = 'Loading ' + path + '…';
+      fetch(path, {{ headers: {{ 'Accept': 'application/json' }} }})
+        .then(function (r) {{
+          return r.text().then(function (t) {{
+            try {{ return {{ ok: r.ok, status: r.status, body: JSON.parse(t) }}; }}
+            catch (e) {{ return {{ ok: r.ok, status: r.status, body: t }}; }}
+          }});
+        }})
+        .then(function (res) {{
+          view.textContent = typeof res.body === 'string'
+            ? res.body
+            : JSON.stringify(res.body, null, 2);
+        }})
+        .catch(function (err) {{
+          view.textContent = 'Error: ' + (err && err.message ? err.message : String(err));
+        }});
+    }}
+    document.getElementById('json-refresh').addEventListener('click', function () {{
+      loadJson(currentPath || '/v1/snapshot');
+    }});
+
+    var COLORS = {{
+      cve: '#6e8fad',
+      exploit: '#c45c4a',
+      commit: '#c4a35a',
+      breach: '#b85c8a',
+      ransomware: '#a33b2e',
+      advisory: '#7a9e7e',
+      pattern: '#8b7bb8',
+      general: '#9a9388'
+    }};
+    var FALLBACK = ['#6e8fad', '#c45c4a', '#c4a35a', '#7a9e7e', '#b85c8a', '#8b9aa8', '#d4c4a8'];
+
+    function colorFor(cat, i) {{
+      return COLORS[cat] || FALLBACK[i % FALLBACK.length];
+    }}
+
+    var drawn = false;
+    function drawChart() {{
+      if (drawn) return;
+      var raw = document.getElementById('timeline-data').textContent;
+      var data = JSON.parse(raw);
+      var labels = data.labels || [];
+      var categories = data.categories || [];
+      var series = data.series || {{}};
+      var empty = document.getElementById('timeline-empty');
+      var canvas = document.getElementById('timeline-chart');
+      if (!labels.length || !categories.length || !(data.total > 0)) {{
+        empty.hidden = false;
+        return;
+      }}
+      empty.hidden = true;
+      drawn = true;
+
+      var legend = document.getElementById('timeline-legend');
+      legend.innerHTML = categories.map(function (c, i) {{
+        return '<span><i class="swatch" style="background:' + colorFor(c, i) + '"></i>' + c + '</span>';
+      }}).join('');
+
+      var ctx = canvas.getContext('2d');
+      var W = canvas.width, H = canvas.height;
+      var pad = {{ t: 16, r: 12, b: 48, l: 40 }};
+      var plotW = W - pad.l - pad.r;
+      var plotH = H - pad.t - pad.b;
+      var totals = labels.map(function (_, di) {{
+        return categories.reduce(function (s, c) {{ return s + ((series[c] && series[c][di]) || 0); }}, 0);
+      }});
+      var maxY = Math.max(1, Math.max.apply(null, totals));
+      // nice ceiling
+      maxY = Math.ceil(maxY / 5) * 5 || 5;
+
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = '#9a9388';
+      ctx.font = '11px "IBM Plex Sans", sans-serif';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      var ticks = 5;
+      for (var t = 0; t <= ticks; t++) {{
+        var v = (maxY / ticks) * t;
+        var y = pad.t + plotH - (v / maxY) * plotH;
+        ctx.strokeStyle = '#2a2f36';
+        ctx.beginPath();
+        ctx.moveTo(pad.l, y);
+        ctx.lineTo(W - pad.r, y);
+        ctx.stroke();
+        ctx.fillText(String(Math.round(v)), pad.l - 8, y);
+      }}
+
+      var n = labels.length;
+      var gap = 2;
+      var barW = Math.max(4, (plotW / n) - gap);
+      for (var i = 0; i < n; i++) {{
+        var x = pad.l + i * (plotW / n) + gap / 2;
+        var yBase = pad.t + plotH;
+        categories.forEach(function (c, ci) {{
+          var val = (series[c] && series[c][i]) || 0;
+          if (!val) return;
+          var h = (val / maxY) * plotH;
+          yBase -= h;
+          ctx.fillStyle = colorFor(c, ci);
+          ctx.fillRect(x, yBase, barW, h);
+        }});
+        if (i % Math.ceil(n / 10) === 0 || i === n - 1) {{
+          ctx.save();
+          ctx.fillStyle = '#9a9388';
+          ctx.translate(x + barW / 2, H - 28);
+          ctx.rotate(-Math.PI / 4);
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText((labels[i] || '').slice(5), 0, 0);
+          ctx.restore();
+        }}
+      }}
+      ctx.fillStyle = '#9a9388';
+      ctx.textAlign = 'left';
+      ctx.fillText('Reports / UTC day', pad.l, H - 8);
+    }}
+  }})();
+  </script>
 </body>
 </html>
 """

@@ -1,0 +1,32 @@
+# Standalone Docker / Rancher Desktop (dockerd) — no Kubernetes required.
+#
+#   docker compose up --build -d
+#   open http://127.0.0.1:8080/
+#
+# Optional secrets via environment or a .env file (never commit .env):
+#   CURSOR_API_KEY=
+#   STORMCROW_DISCORD_WEBHOOK_URL=
+#   STORMCROW_API_TOKEN=
+services:
+  stormcrow:
+    build: .
+    image: stormcrow:latest
+    ports:
+      - "8080:8080"
+    environment:
+      STORMCROW_DB: /data/stormcrow.db
+      STORMCROW_CYCLE_SLEEP: "20"
+      STORMCROW_FEED_INTERVAL: "90"
+      STORMCROW_MAX_AGE_HOURS: "48"
+      STORMCROW_HISTORY_DAYS: "30"
+      STORMCROW_VERIFY_WINDOW_HOURS: "336"
+      CURSOR_API_KEY: ${CURSOR_API_KEY:-}
+      STORMCROW_LLM_API_KEY: ${STORMCROW_LLM_API_KEY:-}
+      STORMCROW_DISCORD_WEBHOOK_URL: ${STORMCROW_DISCORD_WEBHOOK_URL:-}
+      STORMCROW_API_TOKEN: ${STORMCROW_API_TOKEN:-}
+    volumes:
+      - stormcrow-data:/data
+    restart: unless-stopped
+
+volumes:
+  stormcrow-data:

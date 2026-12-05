@@ -12,6 +12,7 @@ from .discord import notify
 from .fetch import fetch_feed
 from .store import Store, iso_z, utc_now
 from .summary import format_summary_line, watch_summary
+from .verify import resolve_prediction_misses, verify_finding_against_analyses
 
 COLOR_FINDING = 0x1C3D5A
 COLOR_URGENT = 0x8A3B2E
@@ -87,6 +88,13 @@ def handle_articles(store: Store, articles: list[dict], cfg: Config) -> tuple[in
             saw_commit = True
         finding = finding_from_item(item, now)
         change = store.upsert_finding(finding)
+        if is_new:
+            store.record_timeline(
+                category=str(item.get("kind") or "advisory"),
+                finding_key=item.get("finding_key"),
+                dedupe_key=item.get("dedupe_key"),
+                when=now_dt,
+            )
         if change in ("new", "upgraded") and (is_new or change == "upgraded"):
             before = store.counts()["alerts"]
             _discord_finding(store, finding, change)
@@ -94,11 +102,22 @@ def handle_articles(store: Store, articles: list[dict], cfg: Config) -> tuple[in
             finding_updates += 1
             if after > before:
                 alerts += 1
+            if change in ("new", "upgraded") and finding.get("kind") in (
+                "cve",
+                "exploit",
+                "ransomware",
+                "breach",
+            ):
+                verify_finding_against_analyses(store, finding, notify_discord=True)
     return kept, finding_updates, alerts, saw_commit
 
 
 def poll_once(store: Store, cfg: Config) -> str:
-    store.prune_stale(cfg.max_age_hours)
+    store.prune_stale(cfg.max_age_hours, history_days=cfg.history_days)
+    try:
+        resolve_prediction_misses(store, cfg, notify_discord=False)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[stormcrow] verify miss error: {type(exc).__name__}: {exc}", flush=True)
     row = store.due_source(utc_now())
     if row is None:
         nxt = store.next_eligible()
@@ -142,6 +161,17 @@ def poll_once(store: Store, cfg: Config) -> str:
 
 def run_forever(store: Store, cfg: Config) -> None:
     seed(store, cfg)
+    filled = store.backfill_timeline_from_items(cfg.history_days)
+    if filled:
+        print(f"[stormcrow] timeline backfill {filled} events", flush=True)
+    # Score any retained CVE/exploit findings against prior analyses (idempotent).
+    retro = 0
+    for finding in store.findings():
+        if finding.get("kind") in ("cve", "exploit", "ransomware", "breach"):
+            retro += len(verify_finding_against_analyses(store, finding, notify_discord=False))
+    if retro:
+        print(f"[stormcrow] prediction backfill hits {retro}", flush=True)
+    resolve_prediction_misses(store, cfg, notify_discord=False)
     print("[stormcrow] poller started", flush=True)
     while True:
         try:

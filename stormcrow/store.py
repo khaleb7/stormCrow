@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .classify import COMMIT_SECURITY_PATTERNS, severity_rank
@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS discord_sent (
 CREATE TABLE IF NOT EXISTS analyses (
   analysis_key TEXT PRIMARY KEY,
   surface TEXT NOT NULL,
+  tag TEXT,
   urgency TEXT NOT NULL,
   summary TEXT NOT NULL,
   mitigations TEXT,
@@ -96,6 +97,40 @@ CREATE TABLE IF NOT EXISTS analyses (
   commit_keys TEXT,
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS timeline_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  day TEXT NOT NULL,
+  category TEXT NOT NULL,
+  finding_key TEXT,
+  dedupe_key TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS timeline_day ON timeline_events(day);
+CREATE INDEX IF NOT EXISTS timeline_category ON timeline_events(category);
+
+CREATE TABLE IF NOT EXISTS prediction_outcomes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  analysis_key TEXT NOT NULL,
+  finding_key TEXT NOT NULL DEFAULT '',
+  tag TEXT NOT NULL,
+  surface TEXT NOT NULL,
+  analysis_source TEXT,
+  analysis_urgency TEXT,
+  analysis_at TEXT NOT NULL,
+  finding_at TEXT,
+  outcome TEXT NOT NULL,
+  matched_kind TEXT,
+  matched_cves TEXT,
+  lead_hours REAL,
+  title TEXT,
+  verified_at TEXT NOT NULL,
+  UNIQUE(analysis_key, finding_key, outcome)
+);
+
+CREATE INDEX IF NOT EXISTS prediction_outcome_idx ON prediction_outcomes(outcome);
+CREATE INDEX IF NOT EXISTS prediction_analysis_idx ON prediction_outcomes(analysis_key);
 """
 
 
@@ -117,7 +152,22 @@ class Store:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(SCHEMA)
+        self._migrate()
         self._conn.commit()
+
+    def _migrate(self) -> None:
+        analysis_cols = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(analyses)").fetchall()
+        }
+        if "tag" not in analysis_cols:
+            self._conn.execute("ALTER TABLE analyses ADD COLUMN tag TEXT")
+        outcome_cols = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(prediction_outcomes)").fetchall()
+        }
+        if outcome_cols and "finding_at" not in outcome_cols:
+            self._conn.execute("ALTER TABLE prediction_outcomes ADD COLUMN finding_at TEXT")
 
     def close(self) -> None:
         with self._lock:
@@ -420,10 +470,12 @@ class Store:
             self._conn.execute(
                 """
                 INSERT INTO analyses (
-                  analysis_key, surface, urgency, summary, mitigations, signals,
+                  analysis_key, surface, tag, urgency, summary, mitigations, signals,
                   source, commit_keys, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(analysis_key) DO UPDATE SET
+                  surface = excluded.surface,
+                  tag = excluded.tag,
                   urgency = excluded.urgency,
                   summary = excluded.summary,
                   mitigations = excluded.mitigations,
@@ -434,6 +486,7 @@ class Store:
                 (
                     row["analysis_key"],
                     row["surface"],
+                    row.get("tag"),
                     row["urgency"],
                     row["summary"],
                     row.get("mitigations"),
@@ -454,23 +507,231 @@ class Store:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def record_prediction_outcome(self, row: dict[str, Any]) -> bool:
+        """Insert a hit/miss row. Returns False if already recorded."""
+        with self._lock:
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO prediction_outcomes (
+                      analysis_key, finding_key, tag, surface, analysis_source,
+                      analysis_urgency, analysis_at, finding_at, outcome, matched_kind,
+                      matched_cves, lead_hours, title, verified_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        row["analysis_key"],
+                        row.get("finding_key") or "",
+                        row["tag"],
+                        row["surface"],
+                        row.get("analysis_source"),
+                        row.get("analysis_urgency"),
+                        row["analysis_at"],
+                        row.get("finding_at"),
+                        row["outcome"],
+                        row.get("matched_kind"),
+                        row.get("matched_cves"),
+                        row.get("lead_hours"),
+                        row.get("title"),
+                        row["verified_at"],
+                    ),
+                )
+                self._conn.commit()
+                return True
+            except sqlite3.IntegrityError:
+                return False
+
+    def prediction_has_hit(self, analysis_key: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT 1 FROM prediction_outcomes
+                WHERE analysis_key = ? AND outcome = 'hit' LIMIT 1
+                """,
+                (analysis_key,),
+            ).fetchone()
+            return row is not None
+
+    def prediction_has_miss(self, analysis_key: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT 1 FROM prediction_outcomes
+                WHERE analysis_key = ? AND outcome = 'miss' LIMIT 1
+                """,
+                (analysis_key,),
+            ).fetchone()
+            return row is not None
+
+    def prediction_outcomes(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM prediction_outcomes
+                ORDER BY verified_at DESC LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def clear_prediction_outcomes(self) -> int:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM prediction_outcomes")
+            self._conn.commit()
+            return int(cur.rowcount or 0)
+
+    def earliest_item_time(self, finding_key: str) -> datetime | None:
+        """Earliest published/ingested time among items for a finding cluster."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT published, ingested_at FROM items
+                WHERE finding_key = ?
+                ORDER BY COALESCE(published, ingested_at) ASC
+                LIMIT 1
+                """,
+                (finding_key,),
+            ).fetchone()
+        if row is None:
+            return None
+        for key in ("published", "ingested_at"):
+            raw = row[key]
+            if not raw:
+                continue
+            try:
+                text = str(raw)
+                if text.endswith("Z"):
+                    return datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone(timezone.utc)
+                dt = datetime.fromisoformat(text)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return dt.astimezone(timezone.utc)
+            except ValueError:
+                continue
+        return None
+
     def counts(self) -> dict[str, int]:
         with self._lock:
             items = self._conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
             findings = self._conn.execute("SELECT COUNT(*) FROM findings").fetchone()[0]
             alerts = self._conn.execute("SELECT COUNT(*) FROM alerts").fetchone()[0]
             analyses = self._conn.execute("SELECT COUNT(*) FROM analyses").fetchone()[0]
+            timeline = self._conn.execute("SELECT COUNT(*) FROM timeline_events").fetchone()[0]
+            predictions = self._conn.execute("SELECT COUNT(*) FROM prediction_outcomes").fetchone()[0]
         return {
             "items": int(items),
             "findings": int(findings),
             "alerts": int(alerts),
             "analyses": int(analyses),
+            "timeline": int(timeline),
+            "predictions": int(predictions),
         }
 
-    def prune_stale(self, max_age_hours: float) -> int:
-        """Drop items/findings older than the recency window (by published / updated_at)."""
+    def record_timeline(
+        self,
+        *,
+        category: str,
+        finding_key: str | None = None,
+        dedupe_key: str | None = None,
+        when: datetime | None = None,
+    ) -> None:
+        """Append one report event for the 30-day category chart."""
+        stamp = when or utc_now()
+        day = stamp.astimezone(timezone.utc).strftime("%Y-%m-%d")
+        cat = (category or "advisory").strip().lower() or "advisory"
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO timeline_events (day, category, finding_key, dedupe_key, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (day, cat, finding_key, dedupe_key, iso_z(stamp)),
+            )
+            self._conn.commit()
+
+    def timeline(self, days: int = 30) -> dict[str, Any]:
+        """Daily counts by category for the last N UTC days (inclusive of today)."""
+        days = max(1, min(int(days), 90))
+        today = utc_now().astimezone(timezone.utc).date()
+        start = today - timedelta(days=days - 1)
+        start_s = start.isoformat()
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT day, category, COUNT(*) AS n
+                FROM timeline_events
+                WHERE day >= ?
+                GROUP BY day, category
+                ORDER BY day ASC, category ASC
+                """,
+                (start_s,),
+            ).fetchall()
+        day_list = [(start + timedelta(days=i)).isoformat() for i in range(days)]
+        seen: set[str] = set()
+        preferred = ("cve", "exploit", "commit", "breach", "ransomware", "advisory", "pattern")
+        matrix: dict[str, dict[str, int]] = {d: {} for d in day_list}
+        for row in rows:
+            day = str(row["day"])
+            cat = str(row["category"] or "advisory")
+            if day not in matrix:
+                continue
+            matrix[day][cat] = int(row["n"] or 0)
+            seen.add(cat)
+        ordered = [c for c in preferred if c in seen] + sorted(c for c in seen if c not in preferred)
+        series = {cat: [matrix[d].get(cat, 0) for d in day_list] for cat in ordered}
+        return {
+            "days": days,
+            "start": start_s,
+            "end": today.isoformat(),
+            "labels": day_list,
+            "categories": ordered,
+            "series": series,
+            "total": sum(sum(vals) for vals in series.values()),
+        }
+
+    def backfill_timeline_from_items(self, history_days: int = 30) -> int:
+        """One-shot: if timeline is empty, seed it from retained items."""
+        with self._lock:
+            n = self._conn.execute("SELECT COUNT(*) FROM timeline_events").fetchone()[0]
+            if int(n or 0) > 0:
+                return 0
+            hist_cutoff = utc_now().timestamp() - (max(1, history_days) * 86400)
+            hist_iso = datetime.fromtimestamp(hist_cutoff, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            rows = self._conn.execute(
+                """
+                SELECT dedupe_key, finding_key, kind, ingested_at
+                FROM items
+                WHERE ingested_at >= ?
+                """,
+                (hist_iso,),
+            ).fetchall()
+            added = 0
+            for row in rows:
+                ingested = str(row["ingested_at"] or "")
+                day = ingested[:10] if len(ingested) >= 10 else utc_now().strftime("%Y-%m-%d")
+                self._conn.execute(
+                    """
+                    INSERT INTO timeline_events (day, category, finding_key, dedupe_key, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        day,
+                        str(row["kind"] or "advisory"),
+                        row["finding_key"],
+                        row["dedupe_key"],
+                        ingested or iso_z(utc_now()),
+                    ),
+                )
+                added += 1
+            self._conn.commit()
+        return added
+
+    def prune_stale(self, max_age_hours: float, history_days: int = 30) -> int:
+        """Drop items/findings older than the recency window; keep timeline for history_days."""
         cutoff = utc_now().timestamp() - (max_age_hours * 3600)
         cutoff_iso = datetime.fromtimestamp(cutoff, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        hist_cutoff = utc_now().timestamp() - (max(1, history_days) * 86400)
+        hist_day = datetime.fromtimestamp(hist_cutoff, tz=timezone.utc).strftime("%Y-%m-%d")
         with self._lock:
             cur = self._conn.execute(
                 """
@@ -515,5 +776,6 @@ class Store:
                         "DELETE FROM findings WHERE finding_key = ?",
                         (row["finding_key"],),
                     )
+            self._conn.execute("DELETE FROM timeline_events WHERE day < ?", (hist_day,))
             self._conn.commit()
         return int(deleted_items or 0)

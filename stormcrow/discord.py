@@ -6,14 +6,35 @@ import json
 import os
 import urllib.request
 from datetime import datetime, timezone
+from urllib.parse import urlparse
+
+_ALLOWED_HOSTS = frozenset({"discord.com", "discordapp.com", "www.discord.com", "www.discordapp.com"})
+
+
+def _webhook_ok(url: str) -> bool:
+    try:
+        parsed = urlparse(url.strip())
+    except Exception:  # noqa: BLE001
+        return False
+    if parsed.scheme.lower() != "https":
+        return False
+    host = (parsed.hostname or "").lower()
+    if host not in _ALLOWED_HOSTS:
+        return False
+    path = parsed.path or ""
+    return path.startswith("/api/webhooks/") and len(path) > len("/api/webhooks/")
 
 
 def notify(title: str, body: str, username: str = "StormCrow", color: int = 0x2F6F4E) -> None:
-    raw = (os.environ.get("DAYTRADE_DISCORD_WEBHOOK_URL") or "").strip()
+    raw = (
+        os.environ.get("STORMCROW_DISCORD_WEBHOOK_URL")
+        or os.environ.get("DAYTRADE_DISCORD_WEBHOOK_URL")
+        or ""
+    ).strip()
     if not raw:
         print("[discord] webhook unset", flush=True)
         return
-    if "discord.com/api/webhooks/" not in raw and "discordapp.com/api/webhooks/" not in raw:
+    if not _webhook_ok(raw):
         print("[discord] ignoring invalid webhook URL shape", flush=True)
         return
     payload = {

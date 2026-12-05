@@ -1,0 +1,20 @@
+# Remote cluster (EKS / RKE2 / managed k3s) — set your registry image first:
+#
+#   helm upgrade --install stormcrow ./deploy/helm/stormcrow -n stormcrow --create-namespace \
+#     -f deploy/helm/stormcrow/values-cloud.yaml \
+#     --set image.repository=ghcr.io/ORG/stormcrow \
+#     --set image.tag=1.0.0
+image:
+  repository: ghcr.io/EXAMPLE/stormcrow
+  tag: latest
+  pullPolicy: Always
+
+# imagePullSecrets:
+#   - name: regcred
+
+secret:
+  create: false
+  existingSecret: stormcrow-secrets
+
+networkPolicy:
+  enabled: true

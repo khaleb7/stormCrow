@@ -1,0 +1,95 @@
+# Default values — works on Rancher Desktop, k3s, RKE2, EKS, etc.
+# Override with -f values-*.yaml or --set.
+
+replicaCount: 1
+
+image:
+  repository: stormcrow
+  tag: latest
+  # IfNotPresent for local builds; use Always when pulling from a registry.
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+service:
+  type: ClusterIP
+  port: 8080
+
+# Persistence for SQLite. Uses the cluster default StorageClass when empty.
+persistence:
+  enabled: true
+  storageClass: ""
+  accessMode: ReadWriteOnce
+  size: 1Gi
+  # Existing claim name skips creating a PVC (advanced).
+  existingClaim: ""
+
+# Optional: create a Secret from these values (leave empty and use existingSecret instead).
+# Prefer --set-file / sealed-secrets / external secret managers in production.
+secret:
+  create: false
+  # Existing Secret name in the release namespace. Keys are optional inside the Secret.
+  existingSecret: "stormcrow-secrets"
+  # Only used when secret.create=true:
+  cursorApiKey: ""
+  llmApiKey: ""
+  discordWebhookUrl: ""
+  apiToken: ""
+
+# Map which keys to read from the Secret (existing or chart-created).
+secretKeys:
+  cursorApiKey: CURSOR_API_KEY
+  llmApiKey: STORMCROW_LLM_API_KEY
+  discordWebhookUrl: STORMCROW_DISCORD_WEBHOOK_URL
+  # Extra Discord key for legacy daytrade installs (optional; leave blank to skip).
+  discordWebhookUrlAlt: ""
+  apiToken: STORMCROW_API_TOKEN
+
+config:
+  dbPath: /data/stormcrow.db
+  cycleSleep: "20"
+  feedInterval: "90"
+  maxAgeHours: "48"
+  historyDays: "30"
+  verifyWindowHours: "336"
+  llmUrl: "https://api.cursor.com/v1/agents"
+  llmTimeout: "180"
+  llmModel: ""
+
+networkPolicy:
+  enabled: true
+  # Restrict ingress to pods in the same namespace.
+  allowSameNamespace: true
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 65532
+  capabilities:
+    drop:
+      - ALL
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# Extra env vars (name/value maps).
+extraEnv: []

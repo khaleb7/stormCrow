@@ -14,7 +14,14 @@ from .store import Store
 def main() -> None:
     cfg = load_config()
     store = Store(cfg.db_path)
-    server = serve(store, cfg.bind, cfg.port)
+    server = serve(
+        store,
+        cfg.bind,
+        cfg.port,
+        history_days=cfg.history_days,
+        verify_window_hours=cfg.verify_window_hours,
+        api_token=cfg.api_token,
+    )
     thread = threading.Thread(target=server.serve_forever, name="http", daemon=True)
     thread.start()
     notify(

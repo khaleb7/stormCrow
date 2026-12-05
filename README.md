@@ -2,28 +2,200 @@
 
 > You have ever been a herald of woe. Troubles follow you like crows, and ever the oftener the worse.
 
-Security early warning from new CVEs, vendor advisories, and upstream security commits — with heuristic + Cursor LLM pattern analysis for patch readiness.
+Security early-warning board. StormCrow watches public CVE/advisory feeds and upstream security commits, scores emerging commit patterns (heuristic + optional Cursor LLM), and tracks whether those predictions later match a CVE or exploit report.
 
-## Run locally
+**Research only** — this service does not place trades or mutate cluster workloads.
 
-`ash
-PYTHONPATH=. python -m stormcrow
-`
+Works standalone on **Rancher Desktop**, **k3s**, **RKE2**, **EKS**, plain Docker, or a local Python process.
 
-Board: http://127.0.0.1:8080/
+## What it does
 
-## Kubernetes (Rancher / k3s)
+| Surface | Behavior |
+|---------|----------|
+| **Watch** | Live findings (last ~48h): CVEs, advisories, exploits, security commits |
+| **Timeline** | Daily category counts over the history window (default 30d) |
+| **Accuracy** | Pending predictions (when crafted) vs outcomes (predicted → report/CVE date, lead time) |
+| **JSON** | Read-only HTTP API for other services (`/v1/snapshot`, focused routes) |
 
-`ash
+**Watches include:** CISA / security desks / Google News (stack, runtimes, cloud, KEV), plus commit Atom feeds for linux, nginx, ingress-nginx, Traefik, RKE2, k3s, Rancher, Node.js, PHP, OpenJDK, Kubernetes, containerd, runc, OpenSSL.
+
+## Deploy with Helm (recommended)
+
+Chart: `deploy/helm/stormcrow`
+
+### 1. Build the image
+
+**Rancher Desktop / local k3s** (image must be in the `k8s.io` namespace):
+
+```powershell
 nerdctl --namespace k8s.io build -f Dockerfile -t stormcrow:latest .
-kubectl apply -f deploy/k8s/stormcrow.yaml
-kubectl -n daytrade port-forward svc/stormcrow 8080:8080
-`
+```
 
-Secrets (optional): `CURSOR_API_KEY`, `DAYTRADE_DISCORD_WEBHOOK_URL` in `daytrade-secrets`.
+**Docker / dockerd:**
 
-## Scope
+```bash
+docker build -t stormcrow:latest .
+```
 
-- RSS/Atom: CISA, security desks, Google News (stack / runtimes / cloud / KEV)
-- Commit watches: linux, nginx, ingress-nginx, Traefik, RKE2, k3s, Rancher, Node.js, PHP, OpenJDK, Kubernetes, containerd, runc, OpenSSL
-- 48h recency gate; Discord alerts; emerging-pattern analysis
+**Remote cluster (EKS / RKE2):** push to your registry, then set `image.repository` / `image.tag` (see `values-cloud.yaml`).
+
+### 2. Install
+
+**Fresh install (any cluster)** — creates namespace `stormcrow`:
+
+```bash
+helm upgrade --install stormcrow ./deploy/helm/stormcrow \
+  --namespace stormcrow --create-namespace
+```
+
+**Rancher Desktop / local** (same defaults; `IfNotPresent` pull):
+
+```bash
+helm upgrade --install stormcrow ./deploy/helm/stormcrow \
+  --namespace stormcrow --create-namespace
+```
+
+**daytrade cluster** (reuses `daytrade-secrets` + existing PVC):
+
+```bash
+# Drop prior non-Helm Deployment/Service/NetworkPolicy once; keep the PVC.
+kubectl -n daytrade delete deploy,svc,networkpolicy -l app=stormcrow --ignore-not-found
+# If unlabeled from an older apply:
+kubectl -n daytrade delete deploy stormcrow svc stormcrow networkpolicy stormcrow --ignore-not-found
+
+helm upgrade --install stormcrow ./deploy/helm/stormcrow \
+  --namespace daytrade \
+  -f ./deploy/helm/stormcrow/values-daytrade.yaml
+```
+
+**EKS / RKE2 / registry image:**
+
+```bash
+helm upgrade --install stormcrow ./deploy/helm/stormcrow \
+  --namespace stormcrow --create-namespace \
+  -f ./deploy/helm/stormcrow/values-cloud.yaml \
+  --set image.repository=ghcr.io/ORG/stormcrow \
+  --set image.tag=1.0.0
+```
+
+### 3. Optional secrets
+
+```bash
+kubectl -n stormcrow create secret generic stormcrow-secrets \
+  --from-literal=CURSOR_API_KEY=... \
+  --from-literal=STORMCROW_DISCORD_WEBHOOK_URL=... \
+  --from-literal=STORMCROW_API_TOKEN=...
+```
+
+Or let the chart create one:
+
+```bash
+helm upgrade --install stormcrow ./deploy/helm/stormcrow -n stormcrow --create-namespace \
+  --set secret.create=true \
+  --set secret.cursorApiKey=... \
+  --set secret.discordWebhookUrl=... \
+  --set secret.apiToken=...
+```
+
+### 4. Open the board
+
+```bash
+kubectl -n stormcrow port-forward svc/stormcrow 8080:8080
+# daytrade: kubectl -n daytrade port-forward svc/stormcrow 8080:8080
+```
+
+Open [http://127.0.0.1:8080/](http://127.0.0.1:8080/).
+
+Useful values knobs: `image.*`, `persistence.*`, `networkPolicy.enabled`, `secret.*`, `config.*`, `resources`, `service.type`.
+
+```bash
+helm show values ./deploy/helm/stormcrow
+helm lint ./deploy/helm/stormcrow
+```
+
+## Docker Compose (no Kubernetes)
+
+```bash
+docker compose up --build -d
+# http://127.0.0.1:8080/
+```
+
+Optional `.env`: `CURSOR_API_KEY`, `STORMCROW_DISCORD_WEBHOOK_URL`, `STORMCROW_API_TOKEN`.
+
+## Local Python (no container)
+
+Stdlib only — no `pip install`.
+
+```bash
+PYTHONPATH=. python -m stormcrow
+```
+
+## JSON API
+
+HTML board stays open for ClusterIP / port-forward. When `STORMCROW_API_TOKEN` is set, **`/v1/*` requires** `Authorization: Bearer <token>`. `/health` never requires auth (probes).
+
+| Method | Path | Notes |
+|--------|------|-------|
+| GET | `/health` | Liveness + counts |
+| GET | `/v1` | Endpoint catalog |
+| GET | `/v1/snapshot` | Full board pull (preferred for other apps) |
+| GET | `/v1/summary` | Watch summary |
+| GET | `/v1/findings` | Findings + summary |
+| GET | `/v1/alerts` | Urgent alerts |
+| GET | `/v1/items` | Recent wire items |
+| GET | `/v1/analyses` | Commit-pattern analyses |
+| GET | `/v1/timeline?days=30` | Daily category series |
+| GET | `/v1/accuracy` | Hits / misses / pending |
+
+```bash
+curl -sS http://127.0.0.1:8080/v1/snapshot
+curl -sS -H "Authorization: Bearer $STORMCROW_API_TOKEN" \
+  http://stormcrow.stormcrow.svc:8080/v1/accuracy
+```
+
+## Accuracy model
+
+1. Commit-pattern analyses become **pending** predictions (crafted time = analysis `created_at`).
+2. A later CVE / exploit / ransomware / breach on the **same surface** with enough lead time records a **hit** (`finding_at` = report time).
+3. If nothing lands before `STORMCROW_VERIFY_WINDOW_HOURS` (default **336h / 14d**), the prediction is a **miss**.
+
+## Configuration
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `STORMCROW_DB` | `/data/stormcrow.db` | SQLite path |
+| `STORMCROW_BIND` | `0.0.0.0` | HTTP bind |
+| `STORMCROW_PORT` | `8080` | HTTP port |
+| `STORMCROW_CYCLE_SLEEP` | `20` | Poller loop pause (s) |
+| `STORMCROW_FEED_INTERVAL` | `120` | Per-feed cadence (s) |
+| `STORMCROW_MAX_AGE_HOURS` | `48` | Live board recency gate |
+| `STORMCROW_HISTORY_DAYS` | `30` | Timeline window |
+| `STORMCROW_VERIFY_WINDOW_HOURS` | `336` | Pending → miss timeout |
+| `STORMCROW_API_TOKEN` | _(empty)_ | Bearer for `/v1/*` |
+| `STORMCROW_LLM_URL` | Cursor agents API | LLM endpoint |
+| `CURSOR_API_KEY` / `STORMCROW_LLM_API_KEY` | _(empty)_ | LLM auth |
+| `STORMCROW_LLM_TIMEOUT` | `180` | LLM timeout (s) |
+| `STORMCROW_DISCORD_WEBHOOK_URL` | _(empty)_ | Discord webhook |
+
+## Security posture
+
+- **No secrets in git** — keys via Helm values / cluster Secrets; `.gitignore` covers `.env` and `*.db`.
+- **Stdlib + distroless** — no PyPI dependency tree; base image pinned by digest in `Dockerfile`.
+- **Board links** — only `http:` / `https:` hrefs.
+- **Discord** — HTTPS + host allowlist + `/api/webhooks/` path.
+- **Pod** — non-root, read-only root FS, drop ALL caps, no privilege escalation, no service-account token; SQLite on PVC.
+- **NetworkPolicy** (chart default on) — same-namespace ingress; DNS + HTTPS egress.
+- **Optional API token** — protect `/v1/*` without locking the HTML board.
+
+## Layout
+
+```
+stormcrow/                 # Python package (stdlib)
+deploy/helm/stormcrow/     # Helm chart
+docker-compose.yml         # Non-Kubernetes path
+Dockerfile                 # distroless python3, pinned digest
+```
+
+## License / use
+
+Research tooling. Treat feed content and LLM summaries as unverified signal — confirm before operational patch decisions.

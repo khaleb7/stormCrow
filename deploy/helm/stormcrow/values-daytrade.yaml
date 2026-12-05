@@ -1,0 +1,26 @@
+# Existing daytrade cluster overlay:
+#   helm upgrade --install stormcrow ./deploy/helm/stormcrow -n daytrade \
+#     -f deploy/helm/stormcrow/values-daytrade.yaml
+image:
+  repository: stormcrow
+  tag: latest
+  pullPolicy: IfNotPresent
+
+# Keep the PVC created by earlier plain-manifest installs.
+persistence:
+  enabled: true
+  existingClaim: stormcrow-data
+
+secret:
+  create: false
+  existingSecret: daytrade-secrets
+
+secretKeys:
+  cursorApiKey: CURSOR_API_KEY
+  llmApiKey: STORMCROW_LLM_API_KEY
+  discordWebhookUrl: STORMCROW_DISCORD_WEBHOOK_URL
+  discordWebhookUrlAlt: DAYTRADE_DISCORD_WEBHOOK_URL
+  apiToken: STORMCROW_API_TOKEN
+
+fullnameOverride: stormcrow
+nameOverride: stormcrow

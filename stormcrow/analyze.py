@@ -356,6 +356,7 @@ def analyze_commit_patterns(store: Store, cfg: Config, *, force_tag: str | None 
         record = {
             "analysis_key": fingerprint,
             "surface": assessment["surface"],
+            "tag": tag,
             "urgency": assessment["urgency"],
             "summary": assessment["summary"],
             "mitigations": json.dumps(assessment.get("mitigations") or []),
