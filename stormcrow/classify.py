@@ -7,6 +7,8 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from .config import ADVISORY_SOURCE_TAGS, COMMIT_SOURCE_TAGS, DISTRO_RELEASE_SOURCES
+
 
 CVE_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.I)
 DEFAULT_MAX_AGE_HOURS = 48.0
@@ -67,6 +69,7 @@ SECURITY_PATTERNS = (
     re.compile(r"\bRCE\b|\bremote code execution\b", re.I),
     re.compile(r"\badvisor(?:y|ies)\b", re.I),
     re.compile(r"\b(?:security )?patch(?:es|ed)?\b", re.I),
+    re.compile(r"\bsecurity releases?\b", re.I),
     re.compile(r"\bKEV\b|\bknown exploited\b", re.I),
     re.compile(r"\bransomware\b", re.I),
     re.compile(r"\bPoC\b|\bproof[\s-]of[\s-]concept\b", re.I),
@@ -273,19 +276,18 @@ def classify(
     source = str(article.get("source") or "unknown")
     is_commit = _is_commit_source(source)
     tags = _tags(text)
+    for tag in (*COMMIT_SOURCE_TAGS.get(source, ()), *ADVISORY_SOURCE_TAGS.get(source, ())):
+        if tag not in tags:
+            tags.append(tag)
+    distro_release = source in DISTRO_RELEASE_SOURCES
     if is_commit:
-        from .config import COMMIT_SOURCE_TAGS
-
-        for tag in COMMIT_SOURCE_TAGS.get(source, ()):
-            if tag not in tags:
-                tags.append(tag)
         title_only = (article.get("title") or "").strip()
         if re.match(r"^Merge\b", title_only, re.I):
             return None
         if not _commit_security_hit(title_only):
             return None
     else:
-        if not _security_hit(text):
+        if not _security_hit(text) and not distro_release:
             return None
         cve_preview = list(CVE_RE.finditer(text))
         kind_preview = _kind(text, [m.group(0).upper() for m in cve_preview], is_commit=False)
@@ -312,6 +314,9 @@ def classify(
     if is_commit and not title.lower().startswith("commit"):
         repo = _primary_tag(tags)
         title = f"[commit:{repo}] {title}"
+    elif distro_release and not title.lower().startswith("[release:"):
+        repo = _primary_tag(tags)
+        title = f"[release:{repo}] {title}"
     return {
         "dedupe_key": _dedupe_key(article),
         "source": source,

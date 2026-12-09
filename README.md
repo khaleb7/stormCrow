@@ -17,7 +17,7 @@ Works standalone on **Rancher Desktop**, **k3s**, **RKE2**, **EKS**, plain Docke
 | **Accuracy** | Pending predictions (when crafted) vs outcomes (predicted → report/CVE date, lead time) |
 | **JSON** | Read-only HTTP API for other services (`/v1/snapshot`, focused routes) |
 
-**Watches include:** CISA / security desks / Google News (stack, runtimes, cloud, KEV), plus commit Atom feeds for linux, nginx, ingress-nginx, Traefik, RKE2, k3s, Rancher, Node.js, PHP, OpenJDK, Kubernetes, containerd, runc, OpenSSL.
+**Watches include:** CISA / security desks / Google News, official CVE feeds (Kubernetes CVE feed, Linux `linux-cve-announce`, Node.js vulnerability reports, PHP news, OpenJDK advisories, GitHub Security Advisories for Traefik, ingress-nginx, PHP, k3s, Rancher, and RKE2), release notes for nginx / Kubernetes / Traefik / Node.js / PHP plus RKE2, k3s, and Rancher builds, and commit Atom feeds for the same stack.
 
 ## Deploy with Helm (recommended)
 
@@ -196,6 +196,8 @@ docker-compose.yml         # Non-Kubernetes path
 Dockerfile                 # distroless python3, pinned digest
 ```
 
-## License / use
+## License
 
-Research tooling. Treat feed content and LLM summaries as unverified signal — confirm before operational patch decisions.
+StormCrow is released under the [MIT License](LICENSE).
+
+Treat feed content and LLM summaries as unverified signal — confirm before operational patch decisions.

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from html import unescape
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -63,7 +66,7 @@ def _strip_tags(text: str) -> str:
             continue
         if not skip:
             out.append(ch)
-    return " ".join("".join(out).split())
+    return " ".join(unescape("".join(out)).split())
 
 
 def parse_feed(xml_bytes: bytes, source: str) -> list[dict[str, Any]]:
@@ -128,8 +131,71 @@ def _retry_after(header: str | None) -> float | None:
         return None
 
 
+def parse_openjdk_advisories(html: str, source: str) -> list[dict[str, Any]]:
+    """OpenJDK publishes dated advisory pages, not an RSS feed."""
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for day in re.findall(r'href="(\d{4}-\d{2}-\d{2})"', html):
+        if day in seen:
+            continue
+        seen.add(day)
+        items.append(
+            {
+                "source": source,
+                "title": f"OpenJDK vulnerability advisory {day}",
+                "url": f"https://openjdk.org/groups/vulnerability/advisories/{day}",
+                "published": f"{day}T16:00:00Z",
+                "summary": f"OpenJDK vulnerability advisory published {day}.",
+            }
+        )
+    return items
+
+
+def parse_github_advisories(payload: bytes, source: str) -> list[dict[str, Any]]:
+    try:
+        data = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    items: list[dict[str, Any]] = []
+    for row in data:
+        if not isinstance(row, dict):
+            continue
+        cve = str(row.get("cve_id") or "").strip()
+        ghsa = str(row.get("ghsa_id") or "").strip()
+        summary = str(row.get("summary") or "").strip()
+        title = summary or ghsa or cve or "GitHub security advisory"
+        if cve and not title.upper().startswith(cve.upper()):
+            title = f"{cve}: {title}"
+        elif ghsa and ghsa not in title:
+            title = f"{ghsa}: {title}"
+        severity = str(row.get("severity") or "").strip()
+        description = _strip_tags(str(row.get("description") or ""))
+        bits = [bit for bit in (severity, summary, description) if bit]
+        published = str(row.get("published_at") or row.get("updated_at") or "").strip()
+        if published and not published.endswith("Z"):
+            published = _iso(_parse_ts(published)) or published
+        url = str(row.get("html_url") or "").strip()
+        if not url and ghsa:
+            url = f"https://github.com/advisories/{ghsa}"
+        items.append(
+            {
+                "source": source,
+                "title": title[:300],
+                "url": url,
+                "published": published or None,
+                "summary": " ".join(bits)[:1200],
+            }
+        )
+    return items
+
+
 def fetch_feed(url: str, source: str, etag: str | None) -> FetchResult:
-    headers = {"User-Agent": USER_AGENT, "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*"}
+    accept = "application/rss+xml, application/atom+xml, application/xml, text/xml, */*"
+    if "api.github.com/" in url:
+        accept = "application/vnd.github+json"
+    headers = {"User-Agent": USER_AGENT, "Accept": accept}
     if etag:
         headers["If-None-Match"] = etag
     req = Request(url, headers=headers)
@@ -140,7 +206,12 @@ def fetch_feed(url: str, source: str, etag: str | None) -> FetchResult:
                 return FetchResult([], etag, None, None, not_modified=True)
             body = resp.read()
             new_etag = resp.headers.get("ETag")
-            articles = parse_feed(body, source)
+            if "api.github.com/repos/" in url and "security-advisories" in url:
+                articles = parse_github_advisories(body, source)
+            elif "openjdk.org/groups/vulnerability/advisories" in url:
+                articles = parse_openjdk_advisories(body.decode("utf-8", "replace"), source)
+            else:
+                articles = parse_feed(body, source)
             return FetchResult(articles, new_etag, None, None)
     except HTTPError as err:
         if err.code == 304:

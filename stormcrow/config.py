@@ -71,6 +71,82 @@ RSS_FEEDS = (
     ),
 )
 
+# Vendor CVE / security-announce feeds. These publish when the embargo lifts,
+# ahead of news reprints. GitHub security-advisories JSON is used where the
+# project has no Atom feed (GitHub returns 406 for advisories.atom).
+ADVISORY_FEEDS = (
+    (
+        "k8s_cve",
+        "https://kubernetes.io/docs/reference/issues-security/official-cve-feed/feed.xml",
+    ),
+    ("linux_cve", "https://lore.kernel.org/linux-cve-announce/new.atom"),
+    ("node_security", "https://nodejs.org/en/feed/vulnerability.xml"),
+    ("php_news", "https://www.php.net/feed.atom"),
+    ("openjdk_advisories", "https://openjdk.org/groups/vulnerability/advisories/"),
+    (
+        "ghsa_traefik",
+        "https://api.github.com/repos/traefik/traefik/security-advisories?per_page=20&state=published",
+    ),
+    (
+        "ghsa_nginx_ingress",
+        "https://api.github.com/repos/kubernetes/ingress-nginx/security-advisories?per_page=20&state=published",
+    ),
+    (
+        "ghsa_php",
+        "https://api.github.com/repos/php/php-src/security-advisories?per_page=20&state=published",
+    ),
+    (
+        "ghsa_k3s",
+        "https://api.github.com/repos/k3s-io/k3s/security-advisories?per_page=20&state=published",
+    ),
+    (
+        "ghsa_rancher",
+        "https://api.github.com/repos/rancher/rancher/security-advisories?per_page=20&state=published",
+    ),
+    (
+        "ghsa_rke2",
+        "https://api.github.com/repos/rancher/rke2/security-advisories?per_page=20&state=published",
+    ),
+)
+
+# Release notes. nginx/kubernetes are kept only when the notes name a CVE or
+# vulnerability. RKE2, k3s, and Rancher releases are the distro build you upgrade to.
+RELEASE_FEEDS = (
+    ("rel_nginx", "https://github.com/nginx/nginx/releases.atom"),
+    ("rel_kubernetes", "https://github.com/kubernetes/kubernetes/releases.atom"),
+    ("rel_traefik", "https://github.com/traefik/traefik/releases.atom"),
+    ("rel_nodejs", "https://github.com/nodejs/node/releases.atom"),
+    ("rel_php", "https://github.com/php/php-src/releases.atom"),
+    ("rel_rke2", "https://github.com/rancher/rke2/releases.atom"),
+    ("rel_k3s", "https://github.com/k3s-io/k3s/releases.atom"),
+    ("rel_rancher", "https://github.com/rancher/rancher/releases.atom"),
+)
+
+# Distro releases are the upgrade artifact even when the notes omit the CVE id.
+DISTRO_RELEASE_SOURCES = frozenset({"rel_rke2", "rel_k3s", "rel_rancher"})
+
+ADVISORY_SOURCE_TAGS = {
+    "k8s_cve": ("kubernetes",),
+    "linux_cve": ("linux",),
+    "node_security": ("nodejs",),
+    "php_news": ("php",),
+    "openjdk_advisories": ("java",),
+    "ghsa_traefik": ("traefik",),
+    "ghsa_nginx_ingress": ("nginx",),
+    "ghsa_php": ("php",),
+    "ghsa_k3s": ("k3s",),
+    "ghsa_rancher": ("rancher",),
+    "ghsa_rke2": ("rke2",),
+    "rel_nginx": ("nginx",),
+    "rel_kubernetes": ("kubernetes",),
+    "rel_traefik": ("traefik",),
+    "rel_nodejs": ("nodejs",),
+    "rel_php": ("php",),
+    "rel_rke2": ("rke2",),
+    "rel_k3s": ("k3s",),
+    "rel_rancher": ("rancher",),
+}
+
 # Public GitHub commit Atom feeds — security-message filtered in classify for lead time.
 COMMIT_FEEDS = (
     ("commits_linux", "https://github.com/torvalds/linux/commits/master.atom"),
@@ -108,7 +184,7 @@ COMMIT_SOURCE_TAGS = {
 
 
 def all_feeds() -> tuple[tuple[str, str], ...]:
-    return RSS_FEEDS + COMMIT_FEEDS
+    return RSS_FEEDS + ADVISORY_FEEDS + RELEASE_FEEDS + COMMIT_FEEDS
 
 
 def _int(*names: str, default: int) -> int:
