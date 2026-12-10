@@ -17,7 +17,7 @@ Works standalone on **Rancher Desktop**, **k3s**, **RKE2**, **EKS**, plain Docke
 | **Accuracy** | Pending predictions (when crafted) vs outcomes (predicted → report/CVE date, lead time) |
 | **JSON** | Read-only HTTP API for other services (`/v1/snapshot`, focused routes) |
 
-**Watches include:** CISA / security desks / Google News, oss-security (stack-matched posts only), official CVE feeds (Kubernetes CVE feed, Linux `linux-cve-announce`, Node.js vulnerability reports, PHP news, OpenJDK advisories, GitHub Security Advisories for Traefik, ingress-nginx, PHP, k3s, Rancher, RKE2, and Bottlerocket), release notes for nginx / Kubernetes / Traefik / Node.js / PHP plus RKE2, k3s, Rancher, Bottlerocket, EKS Distro, and AKS, and commit Atom feeds for the same stack. AWS security bulletins already cover EKS when AWS publishes them.
+**Watches include:** CISA / security desks / Google News, oss-security and [cve.now](https://cve.now/) (stack-matched posts only), official CVE feeds (Kubernetes CVE feed, Linux `linux-cve-announce`, Node.js vulnerability reports, PHP news, OpenJDK advisories, GitHub Security Advisories for Traefik, ingress-nginx, PHP, k3s, Rancher, RKE2, and Bottlerocket), release notes for nginx / Kubernetes / Traefik / Node.js / PHP plus RKE2, k3s, Rancher, Bottlerocket, EKS Distro, and AKS, and commit Atom feeds for the same stack. AWS security bulletins already cover EKS when AWS publishes them.
 
 ## Deploy with Helm (recommended)
 

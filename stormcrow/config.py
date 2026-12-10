@@ -71,10 +71,12 @@ RSS_FEEDS = (
     ),
     # High volume. Kept only when the post names a watched stack (see STACK_GATED_SOURCES).
     ("oss_security", "https://seclists.org/rss/oss-sec.rss"),
+    ("cve_now", "https://cve.now/feed"),
 )
 
-# Mailing lists that mix every upstream project. Drop posts that do not name our stack.
-STACK_GATED_SOURCES = frozenset({"oss_security"})
+# Mailing lists and aggregate CVE feeds that mix every upstream project.
+# Drop posts that do not name our stack.
+STACK_GATED_SOURCES = frozenset({"oss_security", "cve_now"})
 
 # Vendor CVE / security-announce feeds. These publish when the embargo lifts,
 # ahead of news reprints. GitHub security-advisories JSON is used where the
