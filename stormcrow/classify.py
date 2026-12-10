@@ -7,7 +7,12 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .config import ADVISORY_SOURCE_TAGS, COMMIT_SOURCE_TAGS, DISTRO_RELEASE_SOURCES
+from .config import (
+    ADVISORY_SOURCE_TAGS,
+    COMMIT_SOURCE_TAGS,
+    DISTRO_RELEASE_SOURCES,
+    STACK_GATED_SOURCES,
+)
 
 
 CVE_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.I)
@@ -24,6 +29,7 @@ TOPIC_CAMPAIGNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 PRIMARY_TAG_ORDER = (
     "eks",
+    "bottlerocket",
     "rke2",
     "k3s",
     "aks",
@@ -83,6 +89,7 @@ SECURITY_PATTERNS = (
 
 STACK_WATCH: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("eks", re.compile(r"\bEKS Auto\b|\bAmazon EKS\b|\bAWS EKS\b|\bEKS\b", re.I)),
+    ("bottlerocket", re.compile(r"\bBottlerocket\b", re.I)),
     ("rke2", re.compile(r"\bRKE2\b", re.I)),
     ("k3s", re.compile(r"\bk3s\b", re.I)),
     ("kubernetes", re.compile(r"\bKubernetes\b|\bk8s\b", re.I)),
@@ -295,6 +302,8 @@ def classify(
         if not tags and kind_preview not in ("cve", "exploit", "ransomware", "breach"):
             if not any(pattern.search(text) for pattern in URGENT_PATTERNS):
                 return None
+        if source in STACK_GATED_SOURCES and not tags:
+            return None
         if not tags:
             tags = ["general"]
     cve_ids = sorted({match.group(0).upper() for match in CVE_RE.finditer(text)})

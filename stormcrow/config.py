@@ -34,8 +34,8 @@ RSS_FEEDS = (
     (
         "gnews_stack",
         _gnews(
-            '(EKS OR "EKS Auto" OR RKE2 OR k3s OR Kubernetes OR containerd OR runc OR OpenSSL OR '
-            '"nginx ingress" OR ingress-nginx OR Traefik OR AKS OR Rancher) '
+            '(EKS OR "EKS Auto" OR Bottlerocket OR RKE2 OR k3s OR Kubernetes OR containerd OR runc OR OpenSSL OR '
+            '"nginx ingress" OR ingress-nginx OR Traefik OR AKS OR "Azure Kubernetes" OR Rancher) '
             "AND (CVE OR vulnerability OR exploit OR ransomware OR RCE OR KEV OR "
             '"actively exploited" OR "zero-day" OR "0-day")'
         ),
@@ -69,7 +69,12 @@ RSS_FEEDS = (
             "(CVE OR vulnerability OR RCE OR zero-day OR 0-day)"
         ),
     ),
+    # High volume. Kept only when the post names a watched stack (see STACK_GATED_SOURCES).
+    ("oss_security", "https://seclists.org/rss/oss-sec.rss"),
 )
+
+# Mailing lists that mix every upstream project. Drop posts that do not name our stack.
+STACK_GATED_SOURCES = frozenset({"oss_security"})
 
 # Vendor CVE / security-announce feeds. These publish when the embargo lifts,
 # ahead of news reprints. GitHub security-advisories JSON is used where the
@@ -107,6 +112,10 @@ ADVISORY_FEEDS = (
         "ghsa_rke2",
         "https://api.github.com/repos/rancher/rke2/security-advisories?per_page=20&state=published",
     ),
+    (
+        "ghsa_bottlerocket",
+        "https://api.github.com/repos/bottlerocket-os/bottlerocket/security-advisories?per_page=20&state=published",
+    ),
 )
 
 # Release notes. nginx/kubernetes are kept only when the notes name a CVE or
@@ -120,10 +129,13 @@ RELEASE_FEEDS = (
     ("rel_rke2", "https://github.com/rancher/rke2/releases.atom"),
     ("rel_k3s", "https://github.com/k3s-io/k3s/releases.atom"),
     ("rel_rancher", "https://github.com/rancher/rancher/releases.atom"),
+    ("rel_bottlerocket", "https://github.com/bottlerocket-os/bottlerocket/releases.atom"),
+    ("rel_eks_distro", "https://github.com/aws/eks-distro/releases.atom"),
+    ("rel_aks", "https://github.com/Azure/AKS/releases.atom"),
 )
 
 # Distro releases are the upgrade artifact even when the notes omit the CVE id.
-DISTRO_RELEASE_SOURCES = frozenset({"rel_rke2", "rel_k3s", "rel_rancher"})
+DISTRO_RELEASE_SOURCES = frozenset({"rel_rke2", "rel_k3s", "rel_rancher", "rel_bottlerocket"})
 
 ADVISORY_SOURCE_TAGS = {
     "k8s_cve": ("kubernetes",),
@@ -145,6 +157,10 @@ ADVISORY_SOURCE_TAGS = {
     "rel_rke2": ("rke2",),
     "rel_k3s": ("k3s",),
     "rel_rancher": ("rancher",),
+    "ghsa_bottlerocket": ("bottlerocket",),
+    "rel_bottlerocket": ("bottlerocket",),
+    "rel_eks_distro": ("eks",),
+    "rel_aks": ("aks",),
 }
 
 # Public GitHub commit Atom feeds — security-message filtered in classify for lead time.
@@ -163,6 +179,7 @@ COMMIT_FEEDS = (
     ("commits_containerd", "https://github.com/containerd/containerd/commits/main.atom"),
     ("commits_runc", "https://github.com/opencontainers/runc/commits/main.atom"),
     ("commits_openssl", "https://github.com/openssl/openssl/commits/master.atom"),
+    ("commits_bottlerocket", "https://github.com/bottlerocket-os/bottlerocket/commits/develop.atom"),
 )
 
 COMMIT_SOURCE_TAGS = {
@@ -180,6 +197,7 @@ COMMIT_SOURCE_TAGS = {
     "commits_containerd": ("containerd",),
     "commits_runc": ("runc",),
     "commits_openssl": ("openssl",),
+    "commits_bottlerocket": ("bottlerocket",),
 }
 
 

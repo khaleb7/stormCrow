@@ -8,6 +8,7 @@ from typing import Any
 SEVERITIES = ("critical", "high", "medium", "low", "unknown")
 FOCUS_TAGS = (
     "eks",
+    "bottlerocket",
     "rke2",
     "k3s",
     "kubernetes",

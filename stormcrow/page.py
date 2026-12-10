@@ -35,6 +35,11 @@ def link_or_text(url: str, label_html: str) -> str:
     return f'<a href="{escape(href, quote=True)}">{label_html}</a>'
 
 
+def _tag_attr(products: str) -> str:
+    tags = [part.strip().lower() for part in str(products or "").split(",") if part.strip()]
+    return escape(" ".join(tags))
+
+
 def render(
     findings: list[dict[str, Any]],
     alerts: list[dict[str, Any]],
@@ -46,8 +51,9 @@ def render(
     summary = watch_summary(findings)
     sev = summary["by_severity"]
     cards = [
-        f'<div class="stat"><span class="muted">Findings</span><b>{summary["total"]}</b>'
-        f'<span class="muted">urgent {summary["urgent"]}</span></div>',
+        '<button type="button" class="stat" data-filter="" aria-pressed="true">'
+        f'<span class="muted">Findings</span><b>{summary["total"]}</b>'
+        f'<span class="muted">urgent {summary["urgent"]}</span></button>',
         f'<div class="stat"><span class="muted">Severity</span>'
         f'<b class="party">C {sev["critical"]} · H {sev["high"]}</b>'
         f'<span class="muted">M {sev["medium"]} · L {sev["low"]} · ? {sev["unknown"]}</span></div>',
@@ -57,8 +63,8 @@ def render(
         count = tags.get(name) or 0
         if count:
             cards.append(
-                f'<div class="stat"><span class="muted">{escape(name)}</span>'
-                f"<b>{count}</b></div>"
+                f'<button type="button" class="stat" data-filter="{escape(name)}" aria-pressed="false">'
+                f'<span class="muted">{escape(name)}</span><b>{count}</b></button>'
             )
     balance_html = '<section class="stats">' + "".join(cards) + "</section>"
 
@@ -73,8 +79,9 @@ def render(
         url = str(finding.get("source_url") or "")
         link = link_or_text(url, title)
         status = escape(str(finding.get("status") or ""))
+        tag_attr = _tag_attr(str(finding.get("products") or ""))
         rows.append(
-            "<tr>"
+            f'<tr data-tags="{tag_attr}">'
             f'<td class="status {severity}">{severity}</td>'
             f'<td class="status {kind}">{kind}</td>'
             f"<td>{cves}</td><td>{products}</td><td>{link}</td>"
@@ -99,7 +106,8 @@ def render(
         summary_txt = escape(str(row.get("summary") or ""))
         source = escape(str(row.get("source") or ""))
         analysis_bits.append(
-            f'<li><span class="tag {urgency}">{urgency}</span> '
+            f'<li data-tags="{_tag_attr(str(row.get("surface") or ""))}">'
+            f'<span class="tag {urgency}">{urgency}</span> '
             f"<b>{surface}</b> — {summary_txt} "
             f'<span class="muted">({source})</span></li>'
         )
@@ -131,7 +139,8 @@ def render(
         url = str(item.get("url") or "")
         link = link_or_text(url, title)
         item_bits.append(
-            f'<li><span class="tag {kind}">{kind}</span> {link} '
+            f'<li data-tags="{_tag_attr(str(item.get("products") or ""))}">'
+            f'<span class="tag {kind}">{kind}</span> {link} '
             f'<span class="muted">({source} · {products})</span></li>'
         )
     items_html = (
@@ -335,6 +344,19 @@ def render(
       background: var(--panel);
       border: 1px solid var(--line);
       padding: 10px 12px;
+      text-align: left;
+    }}
+    button.stat {{
+      appearance: none;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+      width: 100%;
+    }}
+    button.stat:hover {{ border-color: var(--brand); }}
+    button.stat[aria-pressed="true"] {{
+      border-color: var(--brand);
+      box-shadow: inset 0 0 0 1px var(--brand);
     }}
     .stat b, .stat b.party {{
       display: block;
@@ -477,7 +499,9 @@ def render(
     <section class="panel" id="panel-watch" role="tabpanel" aria-labelledby="tab-watch">
       <h2>Summary</h2>
       {balance_html}
+      <p class="muted" id="watch-filter-note" hidden></p>
       <h2>Findings</h2>
+      <p class="empty" id="findings-filter-empty" hidden>No findings in this category.</p>
       {finding_table}
       <h2>Emerging patterns</h2>
       {analyses_html}
@@ -562,6 +586,38 @@ def render(
     if (location.hash === '#timeline') activate('tab-timeline');
     if (location.hash === '#accuracy') activate('tab-accuracy');
     if (location.hash === '#json') activate('tab-json');
+
+    var watchFilter = '';
+    function applyWatchFilter(name) {{
+      watchFilter = name || '';
+      document.querySelectorAll('#panel-watch .stat[data-filter]').forEach(function (btn) {{
+        btn.setAttribute('aria-pressed', btn.getAttribute('data-filter') === watchFilter ? 'true' : 'false');
+      }});
+      var findingShown = 0;
+      var findingTotal = 0;
+      document.querySelectorAll('#panel-watch [data-tags]').forEach(function (el) {{
+        var tags = (el.getAttribute('data-tags') || '').split(/\\s+/);
+        var show = !watchFilter || tags.indexOf(watchFilter) !== -1;
+        el.hidden = !show;
+        if (el.tagName === 'TR') {{
+          findingTotal += 1;
+          if (show) findingShown += 1;
+        }}
+      }});
+      var empty = document.getElementById('findings-filter-empty');
+      if (empty) empty.hidden = !(watchFilter && findingTotal > 0 && findingShown === 0);
+      var note = document.getElementById('watch-filter-note');
+      if (note) {{
+        note.hidden = !watchFilter;
+        note.textContent = watchFilter ? ('Showing ' + watchFilter + '. Click again to show every category.') : '';
+      }}
+    }}
+    document.querySelectorAll('#panel-watch .stat[data-filter]').forEach(function (btn) {{
+      btn.addEventListener('click', function () {{
+        var next = btn.getAttribute('data-filter') || '';
+        applyWatchFilter(next === watchFilter ? '' : next);
+      }});
+    }});
 
     var ENDPOINTS = [
       {{ path: '/v1/snapshot', desc: 'Full board snapshot' }},
