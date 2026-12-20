@@ -254,7 +254,7 @@ def load_config() -> Config:
         rate_limit_s=_float("STORMCROW_RATE_LIMIT_BACKOFF", "NEWSFLASH_RATE_LIMIT_BACKOFF", default=900),
         discord_min_gap_s=_float("STORMCROW_DISCORD_GAP", "NEWSFLASH_DISCORD_GAP", default=45),
         max_age_hours=_float("STORMCROW_MAX_AGE_HOURS", "NEWSFLASH_MAX_AGE_HOURS", default=48),
-        history_days=_int("STORMCROW_HISTORY_DAYS", default=30),
+        history_days=_int("STORMCROW_HISTORY_DAYS", default=365),
         # How long a commit-pattern advisory can wait for a CVE/exploit before counting as miss.
         verify_window_hours=_float("STORMCROW_VERIFY_WINDOW_HOURS", default=336),
         # When set, /v1/* requires Authorization: Bearer <token> (HTML board + /health stay open).

@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .classify import COMMIT_SECURITY_PATTERNS, severity_rank
+
+_CVE_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.I)
+_HISTORY_CAP = 366
 
 
 def _merge_csv(left: str | None, right: str | None) -> str:
@@ -104,7 +108,12 @@ CREATE TABLE IF NOT EXISTS timeline_events (
   category TEXT NOT NULL,
   finding_key TEXT,
   dedupe_key TEXT,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  cve_ids TEXT,
+  title TEXT,
+  products TEXT,
+  source_url TEXT,
+  severity TEXT
 );
 
 CREATE INDEX IF NOT EXISTS timeline_day ON timeline_events(day);
@@ -142,6 +151,167 @@ def iso_z(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _clip(value: object, limit: int) -> str:
+    return str(value or "").strip()[:limit]
+
+
+def _cve_ids(cve_ids: object, finding_key: object) -> list[str]:
+    """CVE ids stored on the row, or encoded in a cve: finding key."""
+    blob = str(cve_ids or "")
+    key = str(finding_key or "")
+    if key.lower().startswith("cve:"):
+        blob = f"{blob},{key[4:]}"
+    found: list[str] = []
+    seen: set[str] = set()
+    for match in _CVE_RE.finditer(blob):
+        token = match.group(0).upper()
+        if token in seen:
+            continue
+        seen.add(token)
+        found.append(token)
+    return found
+
+
+def _better_severity(current: str, candidate: str) -> str:
+    if severity_rank(candidate) > severity_rank(current):
+        return str(candidate or "").lower() or current
+    return current
+
+
+def _build_timeline(rows: list[sqlite3.Row], days: int, start, today) -> dict[str, Any]:
+    """One CVE per row, and one chart count per CVE (or finding) per day."""
+    day_list = [(start + timedelta(days=i)).isoformat() for i in range(days)]
+    day_set = set(day_list)
+    cve_days: dict[str, set[str]] = {day: set() for day in day_list}
+    other_days: dict[str, dict[str, set[str]]] = {day: {} for day in day_list}
+    cve_groups: dict[str, dict[str, Any]] = {}
+    other_groups: dict[str, dict[str, Any]] = {}
+
+    for row in rows:
+        day = str(row["day"] or "")
+        if day not in day_set:
+            continue
+        category = str(row["category"] or "advisory").strip().lower() or "advisory"
+        finding_key = str(row["finding_key"] or "")
+        cves = _cve_ids(row["cve_ids"], finding_key)
+        title = _clip(row["title"], 300)
+        products = str(row["products"] or "")
+        severity = str(row["severity"] or "").lower()
+        if cves:
+            for cve in cves:
+                cve_days[day].add(cve)
+                group = cve_groups.get(cve)
+                if group is None:
+                    group = {
+                        "id": cve,
+                        "first": day,
+                        "last": day,
+                        "reports": 0,
+                        "products": "",
+                        "severity": severity or "unknown",
+                        "title": title,
+                        "kinds": set(),
+                        "days": set(),
+                    }
+                    cve_groups[cve] = group
+                group["reports"] += 1
+                group["last"] = day
+                if day < group["first"]:
+                    group["first"] = day
+                group["days"].add(day)
+                group["kinds"].add(category)
+                group["products"] = _merge_csv(group["products"], products)
+                group["severity"] = _better_severity(group["severity"], severity)
+                if title:
+                    group["title"] = title
+            continue
+        uniq = finding_key or str(row["dedupe_key"] or "") or f"{category}|{row['created_at']}"
+        other_days[day].setdefault(category, set()).add(uniq)
+        group = other_groups.get(uniq)
+        if group is None:
+            group = {
+                "key": uniq,
+                "title": title or uniq,
+                "category": category,
+                "first": day,
+                "last": day,
+                "reports": 0,
+                "products": "",
+                "days": set(),
+            }
+            other_groups[uniq] = group
+        group["reports"] += 1
+        group["last"] = day
+        group["category"] = category
+        if day < group["first"]:
+            group["first"] = day
+        group["days"].add(day)
+        group["products"] = _merge_csv(group["products"], products)
+        if title:
+            group["title"] = title
+
+    preferred = ("cve", "exploit", "commit", "breach", "ransomware", "advisory", "pattern", "pattern_hit")
+    seen: set[str] = set()
+    if any(cve_days[day] for day in day_list):
+        seen.add("cve")
+    for day in day_list:
+        seen.update(other_days[day])
+    ordered = [cat for cat in preferred if cat in seen] + sorted(cat for cat in seen if cat not in preferred)
+    series: dict[str, list[int]] = {}
+    for cat in ordered:
+        if cat == "cve":
+            series[cat] = [len(cve_days[day]) for day in day_list]
+        else:
+            series[cat] = [len(other_days[day].get(cat, ())) for day in day_list]
+
+    cve_rows = []
+    for group in cve_groups.values():
+        cve_rows.append(
+            {
+                "id": group["id"],
+                "first": group["first"],
+                "last": group["last"],
+                "reports": group["reports"],
+                "products": group["products"],
+                "severity": group["severity"] or "unknown",
+                "title": group["title"],
+                "kinds": ",".join(sorted(group["kinds"])),
+                "days": sorted(group["days"]),
+            }
+        )
+    cve_rows.sort(key=lambda item: (item["last"], item["reports"], item["id"]), reverse=True)
+
+    other_rows = []
+    for group in other_groups.values():
+        other_rows.append(
+            {
+                "key": group["key"],
+                "title": group["title"],
+                "category": group["category"],
+                "first": group["first"],
+                "last": group["last"],
+                "reports": group["reports"],
+                "products": group["products"],
+                "days": sorted(group["days"]),
+            }
+        )
+    other_rows.sort(key=lambda item: (item["last"], item["reports"]), reverse=True)
+
+    return {
+        "days": days,
+        "start": start.isoformat(),
+        "end": today.isoformat(),
+        "labels": day_list,
+        "categories": ordered,
+        "series": series,
+        "total": len(rows),
+        "cve_count": len(cve_rows),
+        "cves": cve_rows,
+        "other_total": len(other_rows),
+        "other": other_rows[:200],
+    }
+
+
 class Store:
     def __init__(self, path: str) -> None:
         parent = os.path.dirname(path)
@@ -168,6 +338,67 @@ class Store:
         }
         if outcome_cols and "finding_at" not in outcome_cols:
             self._conn.execute("ALTER TABLE prediction_outcomes ADD COLUMN finding_at TEXT")
+        timeline_cols = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(timeline_events)").fetchall()
+        }
+        for name in ("cve_ids", "title", "products", "source_url", "severity"):
+            if timeline_cols and name not in timeline_cols:
+                self._conn.execute(f"ALTER TABLE timeline_events ADD COLUMN {name} TEXT")
+        self._enrich_timeline()
+
+    def _enrich_timeline(self) -> None:
+        """Fill CVE/title/url on history rows from items still inside the live window."""
+        self._conn.execute(
+            """
+            UPDATE timeline_events
+            SET
+              cve_ids = COALESCE(NULLIF(timeline_events.cve_ids, ''), (
+                SELECT i.cve_ids FROM items i WHERE i.dedupe_key = timeline_events.dedupe_key
+              )),
+              title = COALESCE(NULLIF(timeline_events.title, ''), (
+                SELECT i.title FROM items i WHERE i.dedupe_key = timeline_events.dedupe_key
+              )),
+              products = COALESCE(NULLIF(timeline_events.products, ''), (
+                SELECT i.products FROM items i WHERE i.dedupe_key = timeline_events.dedupe_key
+              )),
+              source_url = COALESCE(NULLIF(timeline_events.source_url, ''), (
+                SELECT i.url FROM items i WHERE i.dedupe_key = timeline_events.dedupe_key
+              )),
+              severity = COALESCE(NULLIF(timeline_events.severity, ''), (
+                SELECT i.severity FROM items i WHERE i.dedupe_key = timeline_events.dedupe_key
+              ))
+            WHERE EXISTS (
+              SELECT 1 FROM items i WHERE i.dedupe_key = timeline_events.dedupe_key
+            )
+            """
+        )
+        self._conn.execute(
+            """
+            UPDATE timeline_events
+            SET
+              cve_ids = COALESCE(NULLIF(timeline_events.cve_ids, ''), (
+                SELECT f.cve_ids FROM findings f WHERE f.finding_key = timeline_events.finding_key
+              )),
+              title = COALESCE(NULLIF(timeline_events.title, ''), (
+                SELECT f.title FROM findings f WHERE f.finding_key = timeline_events.finding_key
+              )),
+              products = COALESCE(NULLIF(timeline_events.products, ''), (
+                SELECT f.products FROM findings f WHERE f.finding_key = timeline_events.finding_key
+              )),
+              source_url = COALESCE(NULLIF(timeline_events.source_url, ''), (
+                SELECT f.source_url FROM findings f WHERE f.finding_key = timeline_events.finding_key
+              )),
+              severity = COALESCE(NULLIF(timeline_events.severity, ''), (
+                SELECT f.severity FROM findings f WHERE f.finding_key = timeline_events.finding_key
+              ))
+            WHERE timeline_events.finding_key IS NOT NULL
+              AND timeline_events.finding_key != ''
+              AND EXISTS (
+                SELECT 1 FROM findings f WHERE f.finding_key = timeline_events.finding_key
+              )
+            """
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -634,60 +865,94 @@ class Store:
         finding_key: str | None = None,
         dedupe_key: str | None = None,
         when: datetime | None = None,
+        cve_ids: str | None = None,
+        title: str | None = None,
+        products: str | None = None,
+        source_url: str | None = None,
+        severity: str | None = None,
     ) -> None:
-        """Append one report event for the 30-day category chart."""
+        """Append one report. Later views collapse rows that share a CVE id."""
         stamp = when or utc_now()
         day = stamp.astimezone(timezone.utc).strftime("%Y-%m-%d")
         cat = (category or "advisory").strip().lower() or "advisory"
         with self._lock:
             self._conn.execute(
                 """
-                INSERT INTO timeline_events (day, category, finding_key, dedupe_key, created_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO timeline_events (
+                  day, category, finding_key, dedupe_key, created_at,
+                  cve_ids, title, products, source_url, severity
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (day, cat, finding_key, dedupe_key, iso_z(stamp)),
+                (
+                    day,
+                    cat,
+                    finding_key,
+                    dedupe_key,
+                    iso_z(stamp),
+                    _clip(cve_ids, 400),
+                    _clip(title, 300),
+                    _clip(products, 200),
+                    _clip(source_url, 500),
+                    _clip(severity, 32).lower(),
+                ),
             )
             self._conn.commit()
 
     def timeline(self, days: int = 30) -> dict[str, Any]:
-        """Daily counts by category for the last N UTC days (inclusive of today)."""
-        days = max(1, min(int(days), 90))
+        """CVE-consolidated history plus daily unique counts for the last N UTC days."""
+        days = max(1, min(int(days), _HISTORY_CAP))
         today = utc_now().astimezone(timezone.utc).date()
         start = today - timedelta(days=days - 1)
-        start_s = start.isoformat()
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT day, category, COUNT(*) AS n
+                SELECT day, category, finding_key, dedupe_key, created_at,
+                       cve_ids, title, products, source_url, severity
                 FROM timeline_events
                 WHERE day >= ?
-                GROUP BY day, category
-                ORDER BY day ASC, category ASC
+                ORDER BY created_at ASC, id ASC
                 """,
-                (start_s,),
+                (start.isoformat(),),
             ).fetchall()
-        day_list = [(start + timedelta(days=i)).isoformat() for i in range(days)]
-        seen: set[str] = set()
-        preferred = ("cve", "exploit", "commit", "breach", "ransomware", "advisory", "pattern")
-        matrix: dict[str, dict[str, int]] = {d: {} for d in day_list}
+        return _build_timeline(rows, days, start, today)
+
+    def timeline_cve(self, cve_id: str, days: int = 30) -> dict[str, Any]:
+        """Every retained report that names one CVE, newest first."""
+        token = str(cve_id or "").strip().upper()
+        if not re.fullmatch(r"CVE-\d{4}-\d{4,7}", token):
+            return {"id": token, "sightings": []}
+        days = max(1, min(int(days), _HISTORY_CAP))
+        today = utc_now().astimezone(timezone.utc).date()
+        start = (today - timedelta(days=days - 1)).isoformat()
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT day, category, finding_key, created_at, cve_ids, title, products, source_url, severity
+                FROM timeline_events
+                WHERE day >= ?
+                ORDER BY created_at DESC, id DESC
+                """,
+                (start,),
+            ).fetchall()
+        sightings = []
         for row in rows:
-            day = str(row["day"])
-            cat = str(row["category"] or "advisory")
-            if day not in matrix:
+            if token not in _cve_ids(row["cve_ids"], row["finding_key"]):
                 continue
-            matrix[day][cat] = int(row["n"] or 0)
-            seen.add(cat)
-        ordered = [c for c in preferred if c in seen] + sorted(c for c in seen if c not in preferred)
-        series = {cat: [matrix[d].get(cat, 0) for d in day_list] for cat in ordered}
-        return {
-            "days": days,
-            "start": start_s,
-            "end": today.isoformat(),
-            "labels": day_list,
-            "categories": ordered,
-            "series": series,
-            "total": sum(sum(vals) for vals in series.values()),
-        }
+            sightings.append(
+                {
+                    "day": row["day"],
+                    "created_at": row["created_at"],
+                    "category": row["category"],
+                    "title": row["title"] or "",
+                    "url": row["source_url"] or "",
+                    "products": row["products"] or "",
+                    "severity": row["severity"] or "",
+                }
+            )
+            if len(sightings) >= 80:
+                break
+        return {"id": token, "sightings": sightings}
 
     def backfill_timeline_from_items(self, history_days: int = 30) -> int:
         """One-shot: if timeline is empty, seed it from retained items."""
@@ -699,7 +964,8 @@ class Store:
             hist_iso = datetime.fromtimestamp(hist_cutoff, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             rows = self._conn.execute(
                 """
-                SELECT dedupe_key, finding_key, kind, ingested_at
+                SELECT dedupe_key, finding_key, kind, ingested_at,
+                       cve_ids, title, products, url, severity
                 FROM items
                 WHERE ingested_at >= ?
                 """,
@@ -711,8 +977,11 @@ class Store:
                 day = ingested[:10] if len(ingested) >= 10 else utc_now().strftime("%Y-%m-%d")
                 self._conn.execute(
                     """
-                    INSERT INTO timeline_events (day, category, finding_key, dedupe_key, created_at)
-                    VALUES (?, ?, ?, ?, ?)
+                    INSERT INTO timeline_events (
+                      day, category, finding_key, dedupe_key, created_at,
+                      cve_ids, title, products, source_url, severity
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         day,
@@ -720,6 +989,11 @@ class Store:
                         row["finding_key"],
                         row["dedupe_key"],
                         ingested or iso_z(utc_now()),
+                        row["cve_ids"],
+                        row["title"],
+                        row["products"],
+                        row["url"],
+                        row["severity"],
                     ),
                 )
                 added += 1

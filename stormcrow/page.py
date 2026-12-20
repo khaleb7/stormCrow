@@ -156,7 +156,7 @@ def render(
         "series": {},
         "total": 0,
     }
-    timeline_json = json.dumps(timeline_payload, separators=(",", ":"))
+    timeline_json = json.dumps(timeline_payload, separators=(",", ":")).replace("<", "\\u003c")
     hist_days = int(timeline_payload.get("days") or 30)
     hist_total = int(timeline_payload.get("total") or 0)
 
@@ -252,7 +252,6 @@ def render(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="refresh" content="60">
   <title>StormCrow — Security Early Warning</title>
   <style>
     :root {{
@@ -400,7 +399,35 @@ def render(
       padding: 16px 12px 8px;
       overflow-x: auto;
     }}
-    #timeline-chart {{ display: block; width: 100%; min-width: 640px; height: 340px; }}
+    .range {{ display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }}
+    .range button, .text-btn {{
+      appearance: none;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      color: var(--ink);
+      cursor: pointer;
+      font: inherit;
+      font-size: 12px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      font-weight: 600;
+      padding: 6px 10px;
+    }}
+    .range button[aria-pressed="true"], .text-btn[aria-pressed="true"] {{
+      border-color: var(--brand);
+      color: var(--brand);
+    }}
+    .history-scroll {{
+      max-height: 70vh;
+      overflow: auto;
+      border: 1px solid var(--line);
+      background: var(--panel);
+    }}
+    tr.cve-row {{ cursor: pointer; }}
+    tr.cve-row[aria-pressed="true"] td {{ background: #1c2430; }}
+    .sightings {{ margin: 0; padding: 8px 4px 4px 0; }}
+    .sightings li {{ margin: 0 0 6px; }}
+    #timeline-chart {{ display: block; width: auto; max-width: none; height: 340px; cursor: pointer; }}
     .legend {{
       display: flex;
       flex-wrap: wrap;
@@ -487,7 +514,7 @@ def render(
   <main>
     <h1 class="brand">StormCrow</h1>
     <p class="tagline">{escape(TAGLINE)}</p>
-    <p class="lede">Security early warning from new CVEs, vendor advisories, and upstream security commits — with pattern analysis for patch readiness. Stack focus: kubernetes, linux, nginx/Traefik, OpenSSL, runtimes. Live board: last 48h. Timeline: last {hist_days}d. Research only — this page does not place orders.</p>
+    <p class="lede">Security early warning from new CVEs, vendor advisories, and upstream security commits — with pattern analysis for patch readiness. Stack focus: kubernetes, linux, nginx/Traefik, OpenSSL, runtimes. Live board: last 48h. Timeline keeps {hist_days}d, grouped by CVE. Research only — this page does not place orders.</p>
 
     <div class="tabs" role="tablist" aria-label="StormCrow views">
       <button class="tab" role="tab" id="tab-watch" aria-controls="panel-watch" aria-selected="true" type="button">Watch</button>
@@ -512,13 +539,30 @@ def render(
     </section>
 
     <section class="panel" id="panel-timeline" role="tabpanel" aria-labelledby="tab-timeline" hidden>
-      <h2>Reports by category · last {hist_days} days</h2>
-      <p class="muted">Counts of newly matched reports (CVEs, exploits, commits, …) by UTC day. Total events: {hist_total}.</p>
-      <div class="chart-wrap">
-        <canvas id="timeline-chart" width="1000" height="340" aria-label="Stacked bar chart of reports by category"></canvas>
-        <div class="legend" id="timeline-legend"></div>
+      <h2>History by CVE</h2>
+      <p class="muted" id="timeline-note">Reports that name the same CVE are one row. The chart counts each CVE once per day. Kept for {hist_days} days ({hist_total} reports on this load).</p>
+      <div class="range" id="timeline-range" role="group" aria-label="History window">
+        <button type="button" data-days="30">30d</button>
+        <button type="button" data-days="90">90d</button>
+        <button type="button" data-days="180">180d</button>
+        <button type="button" data-days="365">365d</button>
       </div>
+      <div class="chart-wrap" id="timeline-scroll">
+        <canvas id="timeline-chart" width="1000" height="340" aria-label="Unique CVEs and other reports by day. Click a bar to filter that day."></canvas>
+      </div>
+      <div class="legend" id="timeline-legend"></div>
       <p class="empty" id="timeline-empty" hidden>No timeline events yet — they accumulate as StormCrow ingests matches.</p>
+      <p class="muted" id="timeline-day-note" hidden></p>
+      <h2>CVEs</h2>
+      <div class="history-scroll">
+        <table>
+          <thead><tr><th>CVE</th><th>Last</th><th>First</th><th>Reports</th><th>Severity</th><th>Tags</th><th>Latest title</th></tr></thead>
+          <tbody id="cve-body"></tbody>
+        </table>
+      </div>
+      <p class="empty" id="cve-empty" hidden>No CVEs in this window.</p>
+      <p class="muted" id="other-line"><button type="button" id="other-toggle" class="text-btn" aria-pressed="false">Other reports</button> <span id="other-count"></span></p>
+      <div class="history-scroll" id="other-panel" hidden></div>
     </section>
 
     <section class="panel" id="panel-accuracy" role="tabpanel" aria-labelledby="tab-accuracy" hidden>
@@ -583,9 +627,6 @@ def render(
     tabs.forEach(function (t) {{
       t.addEventListener('click', function () {{ activate(t.id); }});
     }});
-    if (location.hash === '#timeline') activate('tab-timeline');
-    if (location.hash === '#accuracy') activate('tab-accuracy');
-    if (location.hash === '#json') activate('tab-json');
 
     var watchFilter = '';
     function applyWatchFilter(name) {{
@@ -628,7 +669,7 @@ def render(
       {{ path: '/v1/alerts', desc: 'Urgent alerts' }},
       {{ path: '/v1/items', desc: 'Recent wire items' }},
       {{ path: '/v1/analyses', desc: 'Pattern analyses' }},
-      {{ path: '/v1/timeline?days={hist_days}', desc: 'Timeline by day' }},
+      {{ path: '/v1/timeline?days={hist_days}', desc: 'CVE history' }},
       {{ path: '/v1/accuracy', desc: 'Prediction accuracy' }}
     ];
     var currentPath = '/v1/snapshot';
@@ -693,40 +734,125 @@ def render(
       return COLORS[cat] || FALLBACK[i % FALLBACK.length];
     }}
 
-    var drawn = false;
-    function drawChart() {{
-      if (drawn) return;
-      var raw = document.getElementById('timeline-data').textContent;
-      var data = JSON.parse(raw);
+    var timelineData = null;
+    var timelineDays = {hist_days};
+    var dayFilter = '';
+    var barHits = [];
+    var timelineReady = false;
+
+    function esc(s) {{
+      return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {{
+        return {{ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }}[c];
+      }});
+    }}
+    function safeUrl(u) {{
+      try {{
+        var parsed = new URL(u, window.location.origin);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
+      }} catch (e) {{}}
+      return '';
+    }}
+    function paintRange() {{
+      document.querySelectorAll('#timeline-range button').forEach(function (btn) {{
+        var on = String(btn.getAttribute('data-days')) === String(timelineDays);
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }});
+    }}
+    function renderCves() {{
+      var body = document.getElementById('cve-body');
+      var empty = document.getElementById('cve-empty');
+      var cves = (timelineData && timelineData.cves) || [];
+      var shown = 0;
+      body.innerHTML = cves.map(function (cve) {{
+        var days = cve.days || [];
+        if (dayFilter && days.indexOf(dayFilter) === -1) return '';
+        shown += 1;
+        return '<tr class="cve-row" data-cve="' + esc(cve.id) + '" aria-pressed="false">' +
+          '<td>' + esc(cve.id) + '</td>' +
+          '<td>' + esc(cve.last || '') + '</td>' +
+          '<td>' + esc(cve.first || '') + '</td>' +
+          '<td>' + esc(cve.reports) + '</td>' +
+          '<td class="status ' + esc(cve.severity) + '">' + esc(cve.severity || '—') + '</td>' +
+          '<td>' + esc(cve.products || '—') + '</td>' +
+          '<td>' + esc(cve.title || '—') + '</td></tr>' +
+          '<tr class="cve-detail" data-for="' + esc(cve.id) + '" hidden><td colspan="7"></td></tr>';
+      }}).join('');
+      if (empty) empty.hidden = shown > 0;
+      var dayNote = document.getElementById('timeline-day-note');
+      if (dayNote) {{
+        dayNote.hidden = !dayFilter;
+        dayNote.textContent = dayFilter ? ('Showing ' + dayFilter + '. Click that bar again to clear.') : '';
+      }}
+    }}
+    function renderOther() {{
+      var panel = document.getElementById('other-panel');
+      if (!panel || panel.hidden) return;
+      var rows = ((timelineData && timelineData.other) || []).filter(function (row) {{
+        return !dayFilter || (row.days || []).indexOf(dayFilter) !== -1;
+      }});
+      if (!rows.length) {{
+        panel.innerHTML = '<p class="empty">No other reports in this view.</p>';
+        return;
+      }}
+      panel.innerHTML = '<ul class="sightings">' + rows.map(function (row) {{
+        return '<li><span class="tag ' + esc(row.category) + '">' + esc(row.category) + '</span> ' +
+          esc(row.title || row.key) + ' <span class="muted">' + esc(row.last || '') +
+          ' · ' + esc(row.reports) + (row.products ? ' · ' + esc(row.products) : '') + '</span></li>';
+      }}).join('') + '</ul>';
+    }}
+    function renderTimeline(data, scrollEnd) {{
+      timelineData = data || {{}};
+      timelineDays = data.days || timelineDays;
+      paintRange();
       var labels = data.labels || [];
       var categories = data.categories || [];
       var series = data.series || {{}};
       var empty = document.getElementById('timeline-empty');
       var canvas = document.getElementById('timeline-chart');
+      var note = document.getElementById('timeline-note');
+      var otherCount = document.getElementById('other-count');
+      if (note) {{
+        note.textContent = timelineDays + ' days · ' + (data.total || 0) + ' reports folded into ' +
+          (data.cve_count || 0) + ' CVEs. Each CVE counts once per day. Scroll the chart for older days. Click a bar to filter, click a CVE for every report.';
+      }}
+      if (otherCount) {{
+        var listed = (data.other || []).length;
+        var extra = (data.other_total || 0) - listed;
+        otherCount.textContent = (data.other_total || 0) + ' without a CVE id' +
+          (extra > 0 ? ' (latest ' + listed + ')' : '');
+      }}
+      renderCves();
+      renderOther();
       if (!labels.length || !categories.length || !(data.total > 0)) {{
         empty.hidden = false;
+        canvas.hidden = true;
+        document.getElementById('timeline-legend').innerHTML = '';
         return;
       }}
       empty.hidden = true;
-      drawn = true;
-
-      var legend = document.getElementById('timeline-legend');
-      legend.innerHTML = categories.map(function (c, i) {{
-        return '<span><i class="swatch" style="background:' + colorFor(c, i) + '"></i>' + c + '</span>';
+      canvas.hidden = false;
+      document.getElementById('timeline-legend').innerHTML = categories.map(function (c, i) {{
+        return '<span><i class="swatch" style="background:' + colorFor(c, i) + '"></i>' + esc(c) + '</span>';
       }}).join('');
 
-      var ctx = canvas.getContext('2d');
-      var W = canvas.width, H = canvas.height;
-      var pad = {{ t: 16, r: 12, b: 48, l: 40 }};
-      var plotW = W - pad.l - pad.r;
+      var n = labels.length;
+      var gap = 3;
+      var slot = 18;
+      var pad = {{ t: 16, r: 12, b: 56, l: 40 }};
+      var H = 340;
       var plotH = H - pad.t - pad.b;
+      var plotW = Math.max(680, n * slot);
+      var W = plotW + pad.l + pad.r;
+      canvas.width = W;
+      canvas.height = H;
+      canvas.style.width = W + 'px';
+      canvas.style.height = H + 'px';
+      var ctx = canvas.getContext('2d');
       var totals = labels.map(function (_, di) {{
         return categories.reduce(function (s, c) {{ return s + ((series[c] && series[c][di]) || 0); }}, 0);
       }});
       var maxY = Math.max(1, Math.max.apply(null, totals));
-      // nice ceiling
       maxY = Math.ceil(maxY / 5) * 5 || 5;
-
       ctx.clearRect(0, 0, W, H);
       ctx.fillStyle = '#9a9388';
       ctx.font = '11px "IBM Plex Sans", sans-serif';
@@ -743,25 +869,24 @@ def render(
         ctx.stroke();
         ctx.fillText(String(Math.round(v)), pad.l - 8, y);
       }}
-
-      var n = labels.length;
-      var gap = 2;
-      var barW = Math.max(4, (plotW / n) - gap);
+      var barW = Math.max(4, slot - gap);
+      barHits = [];
       for (var i = 0; i < n; i++) {{
-        var x = pad.l + i * (plotW / n) + gap / 2;
+        var x = pad.l + i * slot;
         var yBase = pad.t + plotH;
+        if (totals[i] > 0) barHits.push({{ x: x, w: barW, day: labels[i] }});
         categories.forEach(function (c, ci) {{
           var val = (series[c] && series[c][i]) || 0;
           if (!val) return;
           var h = (val / maxY) * plotH;
           yBase -= h;
           ctx.fillStyle = colorFor(c, ci);
-          ctx.fillRect(x, yBase, barW, h);
+          ctx.fillRect(x, yBase, barW, Math.max(h, 1));
         }});
-        if (i % Math.ceil(n / 10) === 0 || i === n - 1) {{
+        if (i % Math.ceil(n / 12) === 0 || i === n - 1) {{
           ctx.save();
           ctx.fillStyle = '#9a9388';
-          ctx.translate(x + barW / 2, H - 28);
+          ctx.translate(x + barW / 2, H - 36);
           ctx.rotate(-Math.PI / 4);
           ctx.textAlign = 'right';
           ctx.textBaseline = 'middle';
@@ -771,8 +896,103 @@ def render(
       }}
       ctx.fillStyle = '#9a9388';
       ctx.textAlign = 'left';
-      ctx.fillText('Reports / UTC day', pad.l, H - 8);
+      ctx.fillText('Unique CVEs / UTC day', pad.l, H - 8);
+      if (scrollEnd) {{
+        var wrap = document.getElementById('timeline-scroll');
+        wrap.scrollLeft = wrap.scrollWidth;
+      }}
     }}
+    function drawChart() {{
+      if (timelineReady) return;
+      timelineReady = true;
+      renderTimeline(JSON.parse(document.getElementById('timeline-data').textContent), true);
+    }}
+    document.getElementById('timeline-chart').addEventListener('click', function (ev) {{
+      var canvas = ev.currentTarget;
+      var rect = canvas.getBoundingClientRect();
+      if (!rect.width) return;
+      var x = (ev.clientX - rect.left) * (canvas.width / rect.width);
+      var hit = null;
+      for (var i = 0; i < barHits.length; i++) {{
+        if (x >= barHits[i].x && x <= barHits[i].x + barHits[i].w) hit = barHits[i];
+      }}
+      if (!hit) return;
+      dayFilter = dayFilter === hit.day ? '' : hit.day;
+      renderCves();
+      renderOther();
+    }});
+    document.querySelectorAll('#timeline-range button').forEach(function (btn) {{
+      btn.addEventListener('click', function () {{
+        var days = btn.getAttribute('data-days');
+        fetch('/v1/timeline?days=' + encodeURIComponent(days), {{ headers: {{ 'Accept': 'application/json' }} }})
+          .then(function (r) {{ return r.json(); }})
+          .then(function (data) {{
+            dayFilter = '';
+            timelineReady = true;
+            renderTimeline(data, true);
+          }})
+          .catch(function (err) {{
+            var note = document.getElementById('timeline-note');
+            if (note) note.textContent = 'Could not load ' + days + ' days.';
+          }});
+      }});
+    }});
+    document.getElementById('cve-body').addEventListener('click', function (ev) {{
+      var row = ev.target.closest ? ev.target.closest('tr.cve-row') : null;
+      if (!row) return;
+      var id = row.getAttribute('data-cve');
+      var detail = null;
+      var next = row.nextElementSibling;
+      if (next && next.classList.contains('cve-detail')) detail = next;
+      if (!detail) return;
+      var opening = detail.hidden;
+      document.querySelectorAll('#cve-body tr.cve-detail').forEach(function (el) {{ el.hidden = true; }});
+      document.querySelectorAll('#cve-body tr.cve-row').forEach(function (el) {{
+        el.setAttribute('aria-pressed', 'false');
+      }});
+      if (!opening) return;
+      detail.hidden = false;
+      row.setAttribute('aria-pressed', 'true');
+      var cell = detail.querySelector('td');
+      if (cell.getAttribute('data-loaded') === id) return;
+      cell.textContent = 'Loading ' + id + '…';
+      fetch('/v1/timeline/cve?id=' + encodeURIComponent(id) + '&days=' + encodeURIComponent(timelineDays), {{
+        headers: {{ 'Accept': 'application/json' }}
+      }})
+        .then(function (r) {{ return r.json(); }})
+        .then(function (payload) {{
+          var items = payload.sightings || [];
+          if (!items.length) {{
+            cell.textContent = 'No retained reports for ' + id + ' in this window.';
+          }} else {{
+            cell.innerHTML = '<ul class="sightings">' + items.map(function (item) {{
+              var href = safeUrl(item.url);
+              var label = esc(item.title || item.category || id);
+              var link = href ? '<a href="' + esc(href) + '">' + label + '</a>' : label;
+              return '<li><span class="tag ' + esc(item.category) + '">' + esc(item.category) + '</span> ' +
+                link + ' <span class="muted">' + esc((item.created_at || item.day || '').replace('T', ' ').slice(0, 16)) +
+                (item.products ? ' · ' + esc(item.products) : '') + '</span></li>';
+            }}).join('') + '</ul>';
+          }}
+          cell.setAttribute('data-loaded', id);
+        }})
+        .catch(function (err) {{
+          cell.textContent = 'Error: ' + (err && err.message ? err.message : String(err));
+        }});
+    }});
+    document.getElementById('other-toggle').addEventListener('click', function () {{
+      var panel = document.getElementById('other-panel');
+      panel.hidden = !panel.hidden;
+      this.setAttribute('aria-pressed', panel.hidden ? 'false' : 'true');
+      if (!panel.hidden) renderOther();
+    }});
+    if (location.hash === '#timeline') activate('tab-timeline');
+    if (location.hash === '#accuracy') activate('tab-accuracy');
+    if (location.hash === '#json') activate('tab-json');
+    setInterval(function () {{
+      var watch = document.getElementById('panel-watch');
+      if (watch && !watch.hidden) location.reload();
+    }}, 60000);
   }})();
   </script>
 </body>

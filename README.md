@@ -13,7 +13,7 @@ Works standalone on **Rancher Desktop**, **k3s**, **RKE2**, **EKS**, plain Docke
 | Surface | Behavior |
 |---------|----------|
 | **Watch** | Live findings (last ~48h): CVEs, advisories, exploits, security commits |
-| **Timeline** | Daily category counts over the history window (default 30d) |
+| **Timeline** | CVE-consolidated history (default 365d). Click a CVE for each report, or scroll the chart back through the window |
 | **Accuracy** | Pending predictions (when crafted) vs outcomes (predicted → report/CVE date, lead time) |
 | **JSON** | Read-only HTTP API for other services (`/v1/snapshot`, focused routes) |
 
@@ -144,7 +144,8 @@ HTML board stays open for ClusterIP / port-forward. When `STORMCROW_API_TOKEN` i
 | GET | `/v1/alerts` | Urgent alerts |
 | GET | `/v1/items` | Recent wire items |
 | GET | `/v1/analyses` | Commit-pattern analyses |
-| GET | `/v1/timeline?days=30` | Daily category series |
+| GET | `/v1/timeline?days=365` | CVE groups plus daily unique counts (`days` up to 366) |
+| GET | `/v1/timeline/cve?id=CVE-2026-124275&days=365` | Reports that named one CVE |
 | GET | `/v1/accuracy` | Hits / misses / pending |
 
 ```bash
@@ -169,7 +170,7 @@ curl -sS -H "Authorization: Bearer $STORMCROW_API_TOKEN" \
 | `STORMCROW_CYCLE_SLEEP` | `20` | Poller loop pause (s) |
 | `STORMCROW_FEED_INTERVAL` | `120` | Per-feed cadence (s) |
 | `STORMCROW_MAX_AGE_HOURS` | `48` | Live board recency gate |
-| `STORMCROW_HISTORY_DAYS` | `30` | Timeline window |
+| `STORMCROW_HISTORY_DAYS` | `365` | How long timeline rows are kept |
 | `STORMCROW_VERIFY_WINDOW_HOURS` | `336` | Pending → miss timeout |
 | `STORMCROW_API_TOKEN` | _(empty)_ | Bearer for `/v1/*` |
 | `STORMCROW_LLM_URL` | Cursor agents API | LLM endpoint |

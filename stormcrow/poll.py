@@ -94,6 +94,11 @@ def handle_articles(store: Store, articles: list[dict], cfg: Config) -> tuple[in
                 finding_key=item.get("finding_key"),
                 dedupe_key=item.get("dedupe_key"),
                 when=now_dt,
+                cve_ids=item.get("cve_ids") or "",
+                title=item.get("title") or "",
+                products=item.get("products") or "",
+                source_url=item.get("url") or "",
+                severity=item.get("severity") or "",
             )
         if change in ("new", "upgraded") and (is_new or change == "upgraded"):
             before = store.counts()["alerts"]

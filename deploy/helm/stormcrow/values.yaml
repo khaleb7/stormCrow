@@ -52,7 +52,7 @@ config:
   cycleSleep: "20"
   feedInterval: "90"
   maxAgeHours: "48"
-  historyDays: "30"
+  historyDays: "365"
   verifyWindowHours: "336"
   llmUrl: "https://api.cursor.com/v1/agents"
   llmTimeout: "180"

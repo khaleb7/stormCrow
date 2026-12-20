@@ -142,6 +142,11 @@ def verify_finding_against_analyses(
                 category="pattern_hit",
                 finding_key=finding_key,
                 dedupe_key=f"hit|{analysis['analysis_key']}|{finding_key}",
+                cve_ids=str(finding.get("cve_ids") or ""),
+                title=str(finding.get("title") or ""),
+                products=str(finding.get("products") or ""),
+                source_url=str(finding.get("source_url") or ""),
+                severity=str(finding.get("severity") or ""),
             )
             if notify_discord:
                 _discord_hit(row)

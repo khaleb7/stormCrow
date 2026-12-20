@@ -22,7 +22,8 @@ API_CATALOG: list[dict[str, str]] = [
     {"path": "/v1/alerts", "description": "Urgent Discord-class alerts"},
     {"path": "/v1/items", "description": "Recent feed items (wire)"},
     {"path": "/v1/analyses", "description": "Emerging commit-pattern analyses"},
-    {"path": "/v1/timeline?days=30", "description": "Daily category counts (query: days)"},
+    {"path": "/v1/timeline?days=365", "description": "CVE-consolidated history (query: days, max 366)"},
+    {"path": "/v1/timeline/cve?id=CVE-2026-124275&days=365", "description": "Reports for one CVE"},
     {"path": "/v1/accuracy", "description": "Prediction hit/miss/pending accuracy"},
 ]
 
@@ -144,6 +145,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/v1/timeline":
             self._json(200, self.store.timeline(days=self._timeline_days(qs)))
+            return
+        if path == "/v1/timeline/cve":
+            cve_id = (qs.get("id") or [""])[0]
+            self._json(200, self.store.timeline_cve(cve_id, days=self._timeline_days(qs)))
             return
         if path == "/v1/accuracy":
             self._json(200, self._accuracy())
