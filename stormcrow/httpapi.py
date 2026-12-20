@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from .brief import brief_payload
 from .page import render
 from .store import Store
 from .summary import watch_summary
@@ -20,11 +21,14 @@ API_CATALOG: list[dict[str, str]] = [
     {"path": "/v1/summary", "description": "Watch summary only"},
     {"path": "/v1/findings", "description": "Active findings + summary"},
     {"path": "/v1/alerts", "description": "Urgent Discord-class alerts"},
+    {"path": "/v1/alerts/series?days=30", "description": "Daily alert counts by technology"},
     {"path": "/v1/items", "description": "Recent feed items (wire)"},
     {"path": "/v1/analyses", "description": "Emerging commit-pattern analyses"},
     {"path": "/v1/timeline?days=365", "description": "CVE-consolidated history (query: days, max 366)"},
     {"path": "/v1/timeline/cve?id=CVE-2026-124275&days=365", "description": "Reports for one CVE"},
     {"path": "/v1/accuracy", "description": "Prediction hit/miss/pending accuracy"},
+    {"path": "/v1/brief", "description": "Latest daily brief (query: day=YYYY-MM-DD)"},
+    {"path": "/v1/briefs", "description": "Index of daily briefs"},
 ]
 
 
@@ -84,7 +88,9 @@ class Handler(BaseHTTPRequestHandler):
             "items": self.store.recent_items(),
             "analyses": self.store.analyses(),
             "timeline": self.store.timeline(days=days),
+            "alert_series": self.store.alert_series(days=30),
             "accuracy": self._accuracy(),
+            "brief": brief_payload(self.store.latest_brief()),
             "endpoints": API_CATALOG,
             "auth_required": bool((self.api_token or "").strip()),
         }
@@ -109,6 +115,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.store.analyses(),
                 self.store.timeline(days=days),
                 self._accuracy(),
+                brief_payload(self.store.latest_brief()),
+                self.store.briefs(),
+                self.store.alert_series(days=30),
             )
             self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
             return
@@ -137,6 +146,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/alerts":
             self._json(200, {"alerts": self.store.alerts()})
             return
+        if path == "/v1/alerts/series":
+            raw = (qs.get("days") or ["30"])[0]
+            try:
+                days = max(1, min(int(raw), 90))
+            except ValueError:
+                days = 30
+            self._json(200, self.store.alert_series(days=days))
+            return
         if path == "/v1/items":
             self._json(200, {"items": self.store.recent_items()})
             return
@@ -152,6 +169,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/v1/accuracy":
             self._json(200, self._accuracy())
+            return
+        if path == "/v1/briefs":
+            self._json(200, {"briefs": self.store.briefs()})
+            return
+        if path == "/v1/brief":
+            day = (qs.get("day") or [""])[0].strip()
+            row = self.store.brief_for(day) if day else self.store.latest_brief()
+            payload = brief_payload(row)
+            if payload is None:
+                self._json(404, {"ok": False, "error": "no brief"})
+                return
+            self._json(200, payload)
             return
         self._json(404, {"ok": False})
 

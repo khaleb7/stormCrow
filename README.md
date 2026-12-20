@@ -2,7 +2,7 @@
 
 > You have ever been a herald of woe. Troubles follow you like crows, and ever the oftener the worse.
 
-Security early-warning board. StormCrow watches public CVE/advisory feeds and upstream security commits, scores emerging commit patterns (heuristic + optional Cursor LLM), and tracks whether those predictions later match a CVE or exploit report.
+Security early-warning board. StormCrow watches public CVE/advisory feeds and upstream security commits, scores emerging commit patterns (heuristic + optional Cursor LLM), tracks whether those predictions later match a CVE or exploit report, and writes one daily brief on trends, accuracy, and cross-product spillover.
 
 **Research only** — this service does not place trades or mutate cluster workloads.
 
@@ -13,8 +13,9 @@ Works standalone on **Rancher Desktop**, **k3s**, **RKE2**, **EKS**, plain Docke
 | Surface | Behavior |
 |---------|----------|
 | **Watch** | Live findings (last ~48h): CVEs, advisories, exploits, security commits |
-| **Timeline** | CVE-consolidated history (default 365d). Click a CVE for each report, or scroll the chart back through the window |
+| **Timeline** | CVE-consolidated history (default 365d). Click a CVE for each report, or scroll the chart back through the window. A second chart shows urgent alerts by technology for the last 30 days |
 | **Accuracy** | Pending predictions (when crafted) vs outcomes (predicted → report/CVE date, lead time) |
+| **Brief** | Once per UTC day: trends, accuracy, most exposed technologies, and cross-product patterns not yet named on a related technology |
 | **JSON** | Read-only HTTP API for other services (`/v1/snapshot`, focused routes) |
 
 **Watches include:** CISA / security desks / Google News, oss-security and [cve.now](https://cve.now/) (stack-matched posts only), official CVE feeds (Kubernetes CVE feed, Linux `linux-cve-announce`, Node.js vulnerability reports, PHP news, OpenJDK advisories, GitHub Security Advisories for Traefik, ingress-nginx, PHP, k3s, Rancher, RKE2, and Bottlerocket), release notes for nginx / Kubernetes / Traefik / Node.js / PHP plus RKE2, k3s, Rancher, Bottlerocket, EKS Distro, and AKS, and commit Atom feeds for the same stack. AWS security bulletins already cover EKS when AWS publishes them.
@@ -142,17 +143,30 @@ HTML board stays open for ClusterIP / port-forward. When `STORMCROW_API_TOKEN` i
 | GET | `/v1/summary` | Watch summary |
 | GET | `/v1/findings` | Findings + summary |
 | GET | `/v1/alerts` | Urgent alerts |
+| GET | `/v1/alerts/series?days=30` | Daily urgent-alert counts by technology |
 | GET | `/v1/items` | Recent wire items |
 | GET | `/v1/analyses` | Commit-pattern analyses |
 | GET | `/v1/timeline?days=365` | CVE groups plus daily unique counts (`days` up to 366) |
 | GET | `/v1/timeline/cve?id=CVE-2026-124275&days=365` | Reports that named one CVE |
 | GET | `/v1/accuracy` | Hits / misses / pending |
+| GET | `/v1/brief` | Latest daily brief (`day=YYYY-MM-DD` for an earlier one) |
+| GET | `/v1/briefs` | Daily brief index |
 
 ```bash
 curl -sS http://127.0.0.1:8080/v1/snapshot
 curl -sS -H "Authorization: Bearer $STORMCROW_API_TOKEN" \
   http://stormcrow.stormcrow.svc:8080/v1/accuracy
 ```
+
+## Daily brief
+
+Once per UTC day the poller writes a brief from the last 30 days of tagged CVE history and the prediction scores. It covers week-over-week CVE trends, which watched technologies had the most activity, hit rate and lead time, CVEs already named on more than one technology, and CVEs named on one technology that a related technology has not named yet. A spillover line is a watch item, not a confirmed impact.
+
+With `CURSOR_API_KEY` or `STORMCROW_LLM_API_KEY` set, the model writes the brief from those facts. Without a key, or if the model call fails, StormCrow stores a heuristic brief and retries the model about once an hour. Earlier days stay on the Brief tab and at `/v1/briefs`.
+
+## Alert chart
+
+The Timeline tab plots urgent alerts by technology for the last 30 days. An alert is a high or critical report, or an exploit, breach, ransomware report, or security commit. Each finding counts once per technology per day. The same series is at `/v1/alerts/series?days=30`.
 
 ## Accuracy model
 
@@ -174,7 +188,7 @@ curl -sS -H "Authorization: Bearer $STORMCROW_API_TOKEN" \
 | `STORMCROW_VERIFY_WINDOW_HOURS` | `336` | Pending → miss timeout |
 | `STORMCROW_API_TOKEN` | _(empty)_ | Bearer for `/v1/*` |
 | `STORMCROW_LLM_URL` | Cursor agents API | LLM endpoint |
-| `CURSOR_API_KEY` / `STORMCROW_LLM_API_KEY` | _(empty)_ | LLM auth |
+| `CURSOR_API_KEY` / `STORMCROW_LLM_API_KEY` | _(empty)_ | LLM auth for commit-pattern analysis and the daily brief |
 | `STORMCROW_LLM_TIMEOUT` | `180` | LLM timeout (s) |
 | `STORMCROW_DISCORD_WEBHOOK_URL` | _(empty)_ | Discord webhook |
 

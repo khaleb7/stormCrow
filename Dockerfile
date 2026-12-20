@@ -12,4 +12,4 @@ WORKDIR /app
 USER nonroot
 EXPOSE 8080
 ENTRYPOINT ["/usr/bin/python3", "-m", "stormcrow"]
-# bust 2026-12-16T13:30:00-06:00 cve-history
+# bust 2026-12-20T08:40:00-06:00 daily-brief

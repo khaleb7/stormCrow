@@ -6,6 +6,7 @@ import time
 from datetime import timedelta
 
 from .analyze import analyze_commit_patterns
+from .brief import maybe_daily_brief
 from .classify import classify, finding_from_item
 from .config import COMMIT_FEEDS, Config, all_feeds
 from .discord import notify
@@ -123,6 +124,10 @@ def poll_once(store: Store, cfg: Config) -> str:
         resolve_prediction_misses(store, cfg, notify_discord=False)
     except Exception as exc:  # noqa: BLE001
         print(f"[stormcrow] verify miss error: {type(exc).__name__}: {exc}", flush=True)
+    try:
+        maybe_daily_brief(store, cfg)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[stormcrow] daily brief error: {type(exc).__name__}: {exc}", flush=True)
     row = store.due_source(utc_now())
     if row is None:
         nxt = store.next_eligible()

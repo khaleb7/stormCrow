@@ -119,6 +119,16 @@ CREATE TABLE IF NOT EXISTS timeline_events (
 CREATE INDEX IF NOT EXISTS timeline_day ON timeline_events(day);
 CREATE INDEX IF NOT EXISTS timeline_category ON timeline_events(category);
 
+CREATE TABLE IF NOT EXISTS daily_briefs (
+  day TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  attempted_at TEXT NOT NULL,
+  source TEXT NOT NULL,
+  headline TEXT NOT NULL,
+  body TEXT NOT NULL,
+  facts TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS prediction_outcomes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   analysis_key TEXT NOT NULL,
@@ -345,6 +355,19 @@ class Store:
         for name in ("cve_ids", "title", "products", "source_url", "severity"):
             if timeline_cols and name not in timeline_cols:
                 self._conn.execute(f"ALTER TABLE timeline_events ADD COLUMN {name} TEXT")
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS daily_briefs (
+              day TEXT PRIMARY KEY,
+              created_at TEXT NOT NULL,
+              attempted_at TEXT NOT NULL,
+              source TEXT NOT NULL,
+              headline TEXT NOT NULL,
+              body TEXT NOT NULL,
+              facts TEXT NOT NULL
+            )
+            """
+        )
         self._enrich_timeline()
 
     def _enrich_timeline(self) -> None:
@@ -805,6 +828,61 @@ class Store:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def save_brief(
+        self,
+        *,
+        day: str,
+        source: str,
+        headline: str,
+        body: str,
+        facts: str,
+        created_at: str,
+        attempted_at: str,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO daily_briefs (day, created_at, attempted_at, source, headline, body, facts)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(day) DO UPDATE SET
+                  created_at = excluded.created_at,
+                  attempted_at = excluded.attempted_at,
+                  source = excluded.source,
+                  headline = excluded.headline,
+                  body = excluded.body,
+                  facts = excluded.facts
+                """,
+                (day, created_at, attempted_at, source, headline, body, facts),
+            )
+            self._conn.commit()
+
+    def brief_for(self, day: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM daily_briefs WHERE day = ?",
+                (day,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def latest_brief(self) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM daily_briefs ORDER BY day DESC LIMIT 1"
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def briefs(self, limit: int = 60) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT day, created_at, source, headline
+                FROM daily_briefs
+                ORDER BY day DESC LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def clear_prediction_outcomes(self) -> int:
         with self._lock:
             cur = self._conn.execute("DELETE FROM prediction_outcomes")
@@ -953,6 +1031,107 @@ class Store:
             if len(sightings) >= 80:
                 break
         return {"id": token, "sightings": sightings}
+
+    def alert_series(self, days: int = 30) -> dict[str, Any]:
+        """Daily urgent-alert counts by technology for the last N UTC days.
+
+        An alert is a high/critical report, or an exploit, breach, ransomware, or
+        security commit. The same finding counts once per technology per day.
+        Prediction-hit bookkeeping is excluded.
+        """
+        days = max(1, min(int(days), 90))
+        today = utc_now().astimezone(timezone.utc).date()
+        start = today - timedelta(days=days - 1)
+        day_list = [(start + timedelta(days=i)).isoformat() for i in range(days)]
+        day_index = {day: i for i, day in enumerate(day_list)}
+        focus = {
+            "eks",
+            "bottlerocket",
+            "rke2",
+            "k3s",
+            "kubernetes",
+            "linux",
+            "rancher",
+            "nginx",
+            "traefik",
+            "containerd",
+            "runc",
+            "openssl",
+            "aws",
+            "azure",
+            "aks",
+            "java",
+            "php",
+            "nodejs",
+        }
+        urgent_kinds = {"exploit", "ransomware", "breach", "commit"}
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT day, category, finding_key, dedupe_key, products, severity
+                FROM timeline_events
+                WHERE day >= ?
+                """,
+                (start.isoformat(),),
+            ).fetchall()
+        seen: set[tuple[str, str, str]] = set()
+        counts: dict[str, list[int]] = {}
+        for row in rows:
+            day = str(row["day"] or "")
+            if day not in day_index:
+                continue
+            category = str(row["category"] or "").lower()
+            if category == "pattern_hit":
+                continue
+            severity = str(row["severity"] or "").lower()
+            if severity not in ("high", "critical") and category not in urgent_kinds:
+                continue
+            tags = []
+            for part in str(row["products"] or "").split(","):
+                tag = part.strip().lower()
+                if tag in focus and tag not in tags:
+                    tags.append(tag)
+            if not tags:
+                continue
+            key = str(row["finding_key"] or row["dedupe_key"] or "")
+            for tag in tags:
+                stamp = (day, tag, key or f"row:{tag}:{day}")
+                if stamp in seen:
+                    continue
+                seen.add(stamp)
+                series = counts.setdefault(tag, [0] * days)
+                series[day_index[day]] += 1
+        order = (
+            "eks",
+            "bottlerocket",
+            "rke2",
+            "k3s",
+            "aks",
+            "kubernetes",
+            "linux",
+            "rancher",
+            "nginx",
+            "traefik",
+            "containerd",
+            "runc",
+            "openssl",
+            "java",
+            "php",
+            "nodejs",
+            "aws",
+            "azure",
+        )
+        technologies = [tag for tag in order if tag in counts]
+        series = {tag: counts[tag] for tag in technologies}
+        return {
+            "days": days,
+            "start": start.isoformat(),
+            "end": today.isoformat(),
+            "labels": day_list,
+            "technologies": technologies,
+            "series": series,
+            "total": sum(sum(vals) for vals in series.values()),
+        }
 
     def backfill_timeline_from_items(self, history_days: int = 30) -> int:
         """One-shot: if timeline is empty, seed it from retained items."""

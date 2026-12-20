@@ -40,6 +40,50 @@ def _tag_attr(products: str) -> str:
     return escape(" ".join(tags))
 
 
+def _brief_list(items: object, empty: str) -> str:
+    rows = items if isinstance(items, list) else []
+    bits = []
+    for item in rows:
+        if isinstance(item, dict):
+            tag = escape(str(item.get("tag") or ""))
+            why = escape(str(item.get("why") or ""))
+            bits.append(f"<li><b>{tag}</b> — {why}</li>")
+        else:
+            bits.append(f"<li>{escape(str(item))}</li>")
+    if not bits:
+        return f'<p class="empty">{escape(empty)}</p>'
+    return '<ul class="alerts">' + "".join(bits) + "</ul>"
+
+
+def _brief_article(payload: dict[str, Any] | None) -> str:
+    if not payload:
+        return (
+            '<p class="empty" id="brief-empty">No daily brief yet. '
+            "The poller writes one after startup, then once per UTC day.</p>"
+        )
+    brief = payload.get("brief") if isinstance(payload.get("brief"), dict) else {}
+    source = escape(str(payload.get("source") or ""))
+    day = escape(str(payload.get("day") or ""))
+    created = escape(str(payload.get("created_at") or ""))
+    headline = escape(str(brief.get("headline") or payload.get("headline") or "Daily brief"))
+    return (
+        f'<p class="muted" id="brief-meta">{day} · {source} · {created}</p>'
+        f'<h2 id="brief-headline">{headline}</h2>'
+        f'<h3>Trends</h3><p id="brief-trends">{escape(str(brief.get("trends") or ""))}</p>'
+        f'<h3>Accuracy</h3><p id="brief-accuracy">{escape(str(brief.get("accuracy") or ""))}</p>'
+        "<h3>Most exposed</h3>"
+        + _brief_list(brief.get("vulnerable"), "No technology stood out in this window.")
+        + "<h3>Already named together</h3>"
+        + _brief_list(brief.get("cross_seen"), "No CVE in the last 30 days named two watched technologies.")
+        + "<h3>Not yet named on a related technology</h3>"
+        + _brief_list(
+            brief.get("cross_watch"),
+            "No related technology is missing a CVE that its upstream already has.",
+        )
+        + f'<p id="brief-summary">{escape(str(brief.get("summary") or ""))}</p>'
+    )
+
+
 def render(
     findings: list[dict[str, Any]],
     alerts: list[dict[str, Any]],
@@ -47,6 +91,9 @@ def render(
     analyses: list[dict[str, Any]] | None = None,
     timeline: dict[str, Any] | None = None,
     accuracy: dict[str, Any] | None = None,
+    brief: dict[str, Any] | None = None,
+    briefs: list[dict[str, Any]] | None = None,
+    alert_series: dict[str, Any] | None = None,
 ) -> str:
     summary = watch_summary(findings)
     sev = summary["by_severity"]
@@ -157,6 +204,15 @@ def render(
         "total": 0,
     }
     timeline_json = json.dumps(timeline_payload, separators=(",", ":")).replace("<", "\\u003c")
+    alert_payload = alert_series or {
+        "days": 30,
+        "labels": [],
+        "technologies": [],
+        "series": {},
+        "total": 0,
+    }
+    alert_json = json.dumps(alert_payload, separators=(",", ":")).replace("<", "\\u003c")
+    alert_total = int(alert_payload.get("total") or 0)
     hist_days = int(timeline_payload.get("days") or 30)
     hist_total = int(timeline_payload.get("total") or 0)
 
@@ -179,6 +235,24 @@ def render(
     source_html = "".join(source_bits) or '<p class="empty">No scored predictions yet.</p>'
     window_h = float(acc.get("verify_window_hours") or 336)
     window_d = window_h / 24.0
+    brief_html = _brief_article(brief)
+    day_bits = []
+    for row in briefs or []:
+        day = str(row.get("day") or "")
+        if not day:
+            continue
+        pressed = "true" if brief and str(brief.get("day") or "") == day else "false"
+        day_bits.append(
+            f'<button type="button" data-day="{escape(day)}" aria-pressed="{pressed}">'
+            f"{escape(day)}</button>"
+        )
+    brief_days = (
+        '<div class="range" id="brief-days" role="group" aria-label="Earlier briefs">'
+        + "".join(day_bits)
+        + "</div>"
+        if day_bits
+        else ""
+    )
 
     def _fmt_ts(value: object) -> str:
         text = str(value or "").strip()
@@ -428,6 +502,7 @@ def render(
     .sightings {{ margin: 0; padding: 8px 4px 4px 0; }}
     .sightings li {{ margin: 0 0 6px; }}
     #timeline-chart {{ display: block; width: auto; max-width: none; height: 340px; cursor: pointer; }}
+    #alert-chart {{ display: block; width: 100%; height: 320px; }}
     .legend {{
       display: flex;
       flex-wrap: wrap;
@@ -520,6 +595,7 @@ def render(
       <button class="tab" role="tab" id="tab-watch" aria-controls="panel-watch" aria-selected="true" type="button">Watch</button>
       <button class="tab" role="tab" id="tab-timeline" aria-controls="panel-timeline" aria-selected="false" type="button">Timeline</button>
       <button class="tab" role="tab" id="tab-accuracy" aria-controls="panel-accuracy" aria-selected="false" type="button">Accuracy</button>
+      <button class="tab" role="tab" id="tab-brief" aria-controls="panel-brief" aria-selected="false" type="button">Brief</button>
       <button class="tab" role="tab" id="tab-json" aria-controls="panel-json" aria-selected="false" type="button">JSON</button>
     </div>
 
@@ -553,6 +629,13 @@ def render(
       <div class="legend" id="timeline-legend"></div>
       <p class="empty" id="timeline-empty" hidden>No timeline events yet — they accumulate as StormCrow ingests matches.</p>
       <p class="muted" id="timeline-day-note" hidden></p>
+      <h2>Alerts by technology · last 30 days</h2>
+      <p class="muted">Urgent reports only: high or critical, plus exploits, breaches, ransomware, and security commits. Each finding counts once per technology per day. Total: {alert_total}.</p>
+      <div class="chart-wrap">
+        <canvas id="alert-chart" width="1000" height="320" aria-label="Line chart of alerts by technology for the last 30 days"></canvas>
+      </div>
+      <div class="legend" id="alert-legend"></div>
+      <p class="empty" id="alert-empty" hidden>No tagged alerts in the last 30 days.</p>
       <h2>CVEs</h2>
       <div class="history-scroll">
         <table>
@@ -580,6 +663,13 @@ def render(
       {accuracy_table}
     </section>
 
+    <section class="panel" id="panel-brief" role="tabpanel" aria-labelledby="tab-brief" hidden>
+      <h2>Daily brief</h2>
+      <p class="muted">Once per UTC day. Trends, prediction accuracy, the technologies with the most CVE activity, and cross-product patterns that have shown up on one technology but not yet on a related one. A spillover line is a watch item, not a confirmed impact.</p>
+      {brief_days}
+      <div id="brief-body">{brief_html}</div>
+    </section>
+
     <section class="panel" id="panel-json" role="tabpanel" aria-labelledby="tab-json" hidden>
       <h2>JSON API</h2>
       <p class="muted">Read-only endpoints for other services. Prefer <code>/v1/snapshot</code> for a full board pull; use the focused routes when you only need one slice. ClusterIP — not public by default.</p>
@@ -597,6 +687,7 @@ def render(
     </section>
   </main>
   <script id="timeline-data" type="application/json">{timeline_json}</script>
+  <script id="alert-data" type="application/json">{alert_json}</script>
   <script>
   (function () {{
     var tabs = document.querySelectorAll('.tab');
@@ -604,12 +695,14 @@ def render(
       'tab-watch': document.getElementById('panel-watch'),
       'tab-timeline': document.getElementById('panel-timeline'),
       'tab-accuracy': document.getElementById('panel-accuracy'),
+      'tab-brief': document.getElementById('panel-brief'),
       'tab-json': document.getElementById('panel-json')
     }};
     var hashFor = {{
       'tab-watch': '#watch',
       'tab-timeline': '#timeline',
       'tab-accuracy': '#accuracy',
+      'tab-brief': '#brief',
       'tab-json': '#json'
     }};
     function activate(id) {{
@@ -620,7 +713,10 @@ def render(
       Object.keys(panels).forEach(function (key) {{
         panels[key].hidden = key !== id;
       }});
-      if (id === 'tab-timeline') drawChart();
+      if (id === 'tab-timeline') {{
+        drawChart();
+        drawAlertChart();
+      }}
       if (id === 'tab-json') loadJson(currentPath || '/v1/snapshot');
       try {{ history.replaceState(null, '', hashFor[id] || '#watch'); }} catch (e) {{}}
     }}
@@ -670,7 +766,10 @@ def render(
       {{ path: '/v1/items', desc: 'Recent wire items' }},
       {{ path: '/v1/analyses', desc: 'Pattern analyses' }},
       {{ path: '/v1/timeline?days={hist_days}', desc: 'CVE history' }},
-      {{ path: '/v1/accuracy', desc: 'Prediction accuracy' }}
+      {{ path: '/v1/alerts/series?days=30', desc: 'Alerts by technology' }},
+      {{ path: '/v1/accuracy', desc: 'Prediction accuracy' }},
+      {{ path: '/v1/brief', desc: 'Latest daily brief' }},
+      {{ path: '/v1/briefs', desc: 'Daily brief index' }}
     ];
     var currentPath = '/v1/snapshot';
     var list = document.getElementById('api-list');
@@ -986,8 +1085,137 @@ def render(
       this.setAttribute('aria-pressed', panel.hidden ? 'false' : 'true');
       if (!panel.hidden) renderOther();
     }});
+    function briefList(items, empty) {{
+      if (!items || !items.length) return '<p class="empty">' + esc(empty) + '</p>';
+      return '<ul class="alerts">' + items.map(function (item) {{
+        if (item && typeof item === 'object') {{
+          return '<li><b>' + esc(item.tag || '') + '</b> — ' + esc(item.why || '') + '</li>';
+        }}
+        return '<li>' + esc(item) + '</li>';
+      }}).join('') + '</ul>';
+    }}
+    function showBrief(payload) {{
+      var body = document.getElementById('brief-body');
+      if (!body) return;
+      if (!payload || !payload.brief) {{
+        body.innerHTML = '<p class="empty">No brief for that day.</p>';
+        return;
+      }}
+      var brief = payload.brief;
+      body.innerHTML = '<p class="muted">' + esc(payload.day || '') + ' · ' + esc(payload.source || '') +
+        ' · ' + esc(payload.created_at || '') + '</p>' +
+        '<h2>' + esc(brief.headline || payload.headline || 'Daily brief') + '</h2>' +
+        '<h3>Trends</h3><p>' + esc(brief.trends || '') + '</p>' +
+        '<h3>Accuracy</h3><p>' + esc(brief.accuracy || '') + '</p>' +
+        '<h3>Most exposed</h3>' + briefList(brief.vulnerable, 'No technology stood out in this window.') +
+        '<h3>Already named together</h3>' + briefList(brief.cross_seen, 'No CVE in the last 30 days named two watched technologies.') +
+        '<h3>Not yet named on a related technology</h3>' + briefList(brief.cross_watch, 'No related technology is missing a CVE that its upstream already has.') +
+        '<p>' + esc(brief.summary || '') + '</p>';
+    }}
+    document.querySelectorAll('#brief-days button').forEach(function (btn) {{
+      btn.addEventListener('click', function () {{
+        var day = btn.getAttribute('data-day');
+        document.querySelectorAll('#brief-days button').forEach(function (other) {{
+          other.setAttribute('aria-pressed', other === btn ? 'true' : 'false');
+        }});
+        fetch('/v1/brief?day=' + encodeURIComponent(day), {{ headers: {{ 'Accept': 'application/json' }} }})
+          .then(function (r) {{ return r.json(); }})
+          .then(showBrief)
+          .catch(function () {{
+            var body = document.getElementById('brief-body');
+            if (body) body.innerHTML = '<p class="empty">Could not load that brief.</p>';
+          }});
+      }});
+    }});
+    var alertDrawn = false;
+    function drawAlertChart() {{
+      if (alertDrawn) return;
+      var data = JSON.parse(document.getElementById('alert-data').textContent);
+      var labels = data.labels || [];
+      var technologies = data.technologies || [];
+      var series = data.series || {{}};
+      var empty = document.getElementById('alert-empty');
+      var canvas = document.getElementById('alert-chart');
+      var legend = document.getElementById('alert-legend');
+      if (!labels.length || !technologies.length || !(data.total > 0)) {{
+        empty.hidden = false;
+        canvas.hidden = true;
+        legend.innerHTML = '';
+        return;
+      }}
+      empty.hidden = true;
+      canvas.hidden = false;
+      alertDrawn = true;
+      var palette = ['#6e8fad', '#c45c4a', '#c4a35a', '#7a9e7e', '#b85c8a', '#8b7bb8', '#d4c4a8', '#8b9aa8', '#e0a36a', '#6aa8a0', '#c47a9a', '#9aaa6a'];
+      function colorAt(i) {{ return palette[i % palette.length]; }}
+      legend.innerHTML = technologies.map(function (tag, i) {{
+        return '<span><i class="swatch" style="background:' + colorAt(i) + '"></i>' + esc(tag) + '</span>';
+      }}).join('');
+      var W = canvas.width, H = canvas.height;
+      var pad = {{ t: 16, r: 12, b: 48, l: 40 }};
+      var plotW = W - pad.l - pad.r;
+      var plotH = H - pad.t - pad.b;
+      var maxY = 1;
+      technologies.forEach(function (tag) {{
+        (series[tag] || []).forEach(function (v) {{ if (v > maxY) maxY = v; }});
+      }});
+      maxY = Math.ceil(maxY / 5) * 5 || 5;
+      var ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = '#9a9388';
+      ctx.font = '11px "IBM Plex Sans", sans-serif';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      for (var t = 0; t <= 5; t++) {{
+        var v = (maxY / 5) * t;
+        var y = pad.t + plotH - (v / maxY) * plotH;
+        ctx.strokeStyle = '#2a2f36';
+        ctx.beginPath();
+        ctx.moveTo(pad.l, y);
+        ctx.lineTo(W - pad.r, y);
+        ctx.stroke();
+        ctx.fillText(String(Math.round(v)), pad.l - 8, y);
+      }}
+      var n = labels.length;
+      function xAt(i) {{
+        return pad.l + (n === 1 ? plotW / 2 : (i / (n - 1)) * plotW);
+      }}
+      technologies.forEach(function (tag, ti) {{
+        var vals = series[tag] || [];
+        ctx.strokeStyle = colorAt(ti);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (var i = 0; i < n; i++) {{
+          var x = xAt(i);
+          var y = pad.t + plotH - (((vals[i] || 0) / maxY) * plotH);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }}
+        ctx.stroke();
+        ctx.fillStyle = colorAt(ti);
+        for (var j = 0; j < n; j++) {{
+          if (!(vals[j] > 0)) continue;
+          var px = xAt(j);
+          var py = pad.t + plotH - ((vals[j] / maxY) * plotH);
+          ctx.beginPath();
+          ctx.arc(px, py, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        }}
+      }});
+      ctx.fillStyle = '#9a9388';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      var step = Math.max(1, Math.ceil(n / 8));
+      for (var k = 0; k < n; k += step) {{
+        ctx.fillText((labels[k] || '').slice(5), xAt(k), H - 32);
+      }}
+      if ((n - 1) % step !== 0) ctx.fillText((labels[n - 1] || '').slice(5), xAt(n - 1), H - 32);
+      ctx.textAlign = 'left';
+      ctx.fillText('Alerts / UTC day', pad.l, H - 16);
+    }}
     if (location.hash === '#timeline') activate('tab-timeline');
     if (location.hash === '#accuracy') activate('tab-accuracy');
+    if (location.hash === '#brief') activate('tab-brief');
     if (location.hash === '#json') activate('tab-json');
     setInterval(function () {{
       var watch = document.getElementById('panel-watch');
